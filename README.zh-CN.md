@@ -1,0 +1,129 @@
+# FlowType
+
+[English](README.md) · **简体中文**
+
+FlowType 是一款原生 macOS 菜单栏语音输入工具。轻按 Fn，中英文混着说，再按一次即可把文字插入光标处。本地听写无需 API 密钥。
+
+适用于 Apple Silicon 和 macOS 15 及以上。应用安装在 `~/Applications/FlowType.app`。登录后，菜单栏的白色波形图标和本地识别服务分别启动。菜单与设置直接读取磁盘，模型加载期间也可使用。
+
+## 让 AI Agent 安装 · Install with an agent
+
+把解压后的整个文件夹交给能在目标 Mac 上执行命令的 Agent，发给它下面这句话即可。拿到源码后无需 GitHub 账号。
+
+> 请先读根目录 [AGENTS.md](AGENTS.md)，在这台 Mac 上安装并验证现有 FlowType。已有安装先检查，保留原配置，复用项目脚本，无需重新开发。先用本地听写，需要我授权时再提示我。请分别说明已验证和待实测的部分。
+
+> Read [AGENTS.md](AGENTS.md) first. Install and verify the existing FlowType app on this Mac using the supplied scripts. Check for an existing installation, preserve settings, start with local dictation and tell me which permissions and tests still require me.
+
+手动首次安装需准备 [Xcode 命令行工具](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/) 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。在项目根目录依次执行，每步成功后再继续。已安装时直接从最后一步检查。
+
+```bash
+bash Scripts/doctor.sh preflight
+bash Scripts/install.sh
+bash Scripts/doctor.sh verify
+```
+
+首次需联网下载依赖和约 2.3 GB 的模型。检查若显示 PASS 但返回 2，请完成下方授权并再次运行 verify。最后在空白文档中实测听写和插入。
+
+## 首次使用
+
+1. 在「系统设置 → 隐私与安全性」中允许 FlowType 使用**麦克风**和**辅助功能**。如果列表里没有应用，可用加号选取 `~/Applications/FlowType.app`。如果波形菜单仍显示「允许输入监控」，再启用该权限。系统要求重新打开时，退出后从用户的「应用程序」目录启动 FlowType。
+2. 麦克风和辅助功能就绪后就能听写。屏幕录制为可选权限。只用本地识别时不会启动聊天区 OCR。启用润色后，如需聊天术语识别，可从波形菜单选「允许聊天区识别」。在「设置 → 识别与润色 → 收尾与聊天区识别」中把 OCR 行数调为 0 即可关闭。
+3. 将光标放在聊天输入框，轻按 Fn／地球键，说一句话，再轻按一次。如启用「轻按 + 长按」，也可以按住 Fn 说话，松手直接输入。需要避免同时启动两个听写工具时，请退出占用同一快捷键的应用或更改其快捷键。
+4. 打开波形菜单的「设置 → 识别与润色」，选润色模型并填入该服务的 API Key，点击「保存」。默认选用 DeepSeek Flash。没有密钥、网络超时或接口失败时直接使用本地原稿，包括中译英模式。启用云端后可能产生服务商费用。不要把密钥贴进聊天窗口。
+
+**麦克风按需开启。** 本地识别模型保持就绪。只有确认轻按、进入按住说话模式或点菜单「开始听写」后，才会启动录音。看到波形或听到开始提示音就可以说话。待机、打开设置、切换设备、重贴上次结果和唤醒电脑均不启动麦克风。正常停录保留短暂尾音后释放设备，取消时跳过尾音。屏幕或电脑休眠、会话退出时取消当前录音。
+
+## 中英文切换 · Language
+
+点波形菜单「语言 / Language」，可以直接切换「跟随系统」「简体中文」和「English」。也可从「设置 → 常规 → 界面语言」选择后保存。首次使用默认跟随系统。界面语言与语音识别互相独立，中英文混说无需切换语言。字典、历史记录和热词保留原文。
+
+Choose **Language / 语言** in the menu bar, or open **Settings → General → App language** and save. Choose **System default**, **简体中文**, or **English**. Press Fn once, wait for the waveform or start sound, speak in Chinese or English, then press Fn again to insert the text. Press Esc to cancel. The microphone stays off between dictations.
+
+## 使用主窗口
+
+菜单栏的波形图标 →「打开 FlowType」进入首页。也可在访达中直接打开应用。登录后应用只在菜单栏常驻，关闭主窗口不影响听写。波形菜单保留了最近五条记录，还可直接开始听写。
+
+- **首页**展示本机记录、近 25 周活动和当前快捷键。口述速度只使用有时长的识别原稿，时长从 1.1 版开始按实际音频样本累计。停录到输入的中位数只统计最近 100 条已确认写入的样本，缺少数据时显示横线。
+- **历史记录**按日期分组，可以筛选听写、翻译或已改写的内容。按 ⌘F 搜索原稿、输出或改写。展开记录可核对各版本和实测耗时，点复制按钮可取回文字。这里不保存录音。
+- **词典**支持单条、批量或 UTF-8 CSV 导入。输入词组可保留内部空格。逗号分隔多个词条，包含逗号的词组用双引号括起来。确认保存后，新词从下一次听写开始生效。近期热词由本机复盘生成，可以固定到手动词典。
+- **设置**位于侧栏底部。可按 ⌘1、⌘2、⌘3 切换主页面，⌘, 打开设置。音频可随系统或指定麦克风，选定的设备断开时临时回到默认设备，不会改动系统默认输入。个性化页显示最近一次复盘的高频纠错、表达偏好和调优建议。
+
+## Fn 与输入法
+
+macOS 的单独地球键操作可能在应用处理按键前生效。在「系统设置 → 键盘 → 按下 🌐 键时」选择「不执行任何操作」，即可保留当前输入法。此设置对整个用户账户生效，退出应用后也会保留。想恢复时在同一处选择「更改输入法」。请保留修饰键映射，以便使用 Fn + Delete 和 Fn + 方向键。常用的手动切换输入法快捷键为 Control + 空格。
+
+## 操作
+
+| 操作 | 效果 |
+| --- | --- |
+| 轻按 Fn／地球键 | 开始或结束听写 |
+| Fn + 左 Shift | 开始中译英，再按 Fn 结束 |
+| 可选「轻按 + 长按」 | 轻按仍是开关，按住 320 毫秒后进入按住说话模式，松手结束 |
+| 语音条右侧 ✓ | 完成录音并输入，不发送消息 |
+| Esc 或语音条左侧 × | 取消录音或尚未输入的处理结果 |
+| Control + Command + V | 重贴上次结果 |
+| 点击菜单中最近的一条转写 | 复制完整文本，菜单只显示前 18 字以内 |
+| 快捷加词 | 加入人名、产品名或术语，保存后下一次识别与润色使用 |
+
+可在设置中把 Fn 换回左 Option，也可切换成「轻按开关」，此模式按住超过 600 毫秒会放弃本次触发。按下触发键先在后台准备文字上下文，普通组合键、鼠标点击和滚轮会放弃候选触发。确认前不会打开麦克风、弹出浮窗、播放提示音或静音。静音选项只作用于支持硬件静音的输出设备，退出录音时恢复之前由本程序改变的静音状态。
+
+麦克风收到首帧有效音频后播放上行短音，停止采集、保留尾音后播放下行短音。取消和普通组合键不会播放结束提示音。波形菜单中的「录音提示音」可快速切换。打开「设置 → 音频」可以选择麦克风、查看输入电平、调整提示音音量并点「试听」，保存后生效。试听和提示音均遵循设备音量与静音状态。开启「录音时静音系统声音」后，会等待起始提示音播放完再静音。
+
+黑色语音条显示实时声波和录音时长。译英时会显示「英」。停录后继续在同一位置显示处理状态，不抢输入焦点。高级参数位于「设置 → 识别与润色 → 收尾与聊天区识别」。
+
+每 10 毫秒估计声音能量。停止时默认等待连续 50 毫秒静音，最多再录 0.30 秒。静音收尾设为 0 会关闭提前收尾，尾音上限设为 0 会立即停止。每段达到 5.5 秒后，遇到 350 毫秒静音即可在后台预转写。各段按原顺序合并，仅发一次润色请求。
+
+停录时向原编辑框发送 ⌘V，不发送回车。ChatGPT、微信、飞书等自绘窗口可能没有可读的编辑框。请先把光标放在输入框内，FlowType 会在同一应用、同一前台窗口、标题未变且未启用安全输入的情况下向应用发出粘贴命令。这种情况下无法读取光标或验证最终文字。约 180 毫秒后恢复原剪贴板，期间新复制的内容优先。窗口切换、密码框和其他非编辑区域会回退到剪贴板。聊天区识别支持微信、企业微信、飞书、Lark 和 Slack。仅使用 Vision Accurate 在内存识别输入框上方区域，无法确定窗口时跳过。
+
+### 自定义粘贴目标
+
+在「设置 → 粘贴目标 → 添加 app…」中选择应用并保存。即使应用没有可读取的编辑框，FlowType 也会尝试向原窗口粘贴。此时无法确认实际插入位置或追踪改写。只添加你信任的应用。终端可能把多行文字中的换行当作提交，建议保留默认的剪贴板回退，先检查再粘贴。
+
+## 数据和网络
+
+- 服务只监听 `127.0.0.1:49361`，使用本机随机令牌，拒绝包含浏览器 Origin 的请求。模型是 [Qwen3-ASR-1.7B-8bit](https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-8bit)，只在安装时下载并检查权重摘要。启动时在专用推理线程执行一次预热。
+- 正常录音和截图不落盘。若本地识别服务故障，重连仍失败，会把本次已确认的 WAV 和翻译标识保留在 `~/.config/flowtype/pending/`。点击菜单「重试暂存录音」可恢复。重试结果只复制，成功后清除相应的暂存文件。网络润色失败不会触发音频落盘。
+- 云端请求强制 IPv4 直连，关闭环境代理与重定向。默认总超时 1800 毫秒，可改 `config.json` 的 `timeout_ms`。支持 [DeepSeek Chat Completions](https://api-docs.deepseek.com/api/create-chat-completion/)、OpenAI 兼容接口和 [Gemini Flash Lite](https://ai.google.dev/gemini-api/docs/models)。自定义地址要填到 API 根路径，例如 `https://api.openai.com/v1`。本机 HTTP OpenAI 兼容服务可以使用 `http://127.0.0.1:端口/v1` 并留空密钥。
+- 启用润色时，所选服务可收到转写、应用名与标题、光标前文、近 10 分钟内至多 3 条历史、词库、记忆摘要和由 OCR 本地筛出的近音或相似术语。不会上传音频、截图或整块 OCR 文本。设置中选「仅本地转写」可停用外部请求。
+- 配置目录 `~/.config/flowtype/` 仅当前用户可进入。偏好与词库在 `config.json`。密钥按接口根地址分开，以本地明文写入权限为 600 的 `keys.json`，可在设置中移除。不要共享该目录中的密钥、令牌、记忆或历史。
+- `history.sqlite3` 保存原稿、输出、可观察到的最终改写及耗时。只跟踪最近一次可观察的插入范围，在粘贴后 6 秒、18 秒和回车前取样。发送、清空或 120 秒后停止。对不提供辅助功能文本或只复制的应用无法追踪改写。历史在本机保留，7 天是复盘窗口。
+- 每天本地时间 03:15 执行离线复盘。自动更新 `memory.json`，保存至多 24 条重复确认的纠错、32 个热词和有限的表达偏好。下次识别与润色会重新读取它。延迟建议只写入文件，不自动更改你的设置。
+
+## 延迟统计
+
+`status.json` 中的 `hotkey` 表示事件监听已经开启，`audioActive` 表示当前正在接收麦克风回调，设备释放时清零。待机时应当为 false，microphone 仅表示已授权。最近一次粘贴的状态记录在 `lastDelivery`。`inserted` 表示已从目标输入框读回一致的文字，`windowPasteRequested` 表示已向不提供编辑框信息的聊天窗口发送粘贴指令，`clipboard` 表示仅复制。
+
+复盘中的 `total_ms` 仅采用目标输入框发出内容变更通知、且插入内容经过核对的样本，计时从触发停录开始。未能核实的输入仅计入 `backend_ms`。剪贴板恢复等待时间不计入输入延迟。
+
+## 验证和维护
+
+在本目录下运行。构建使用 Xcode Command Line Tools、uv 和独立的 Python 3.12 虚拟环境。
+
+```bash
+# 验证签名、三个登录任务和当前授权状态，用系统合成的中文、英文和混说短句测量本地往返（不出声）
+Scripts/check.sh
+
+# 可选实机测试，短暂开启麦克风，检查 Core Audio 的输入状态，不保存和转写音频
+Scripts/check-mic.sh
+
+# Swift 测试（含提示音与语音条）、Python 隔离测试和模拟云接口
+Scripts/test.sh
+
+# 更新菜单栏应用，沿用同一签名身份
+Scripts/install.sh --app-only
+
+# 完整重新安装或更新，保留配置和历史
+Scripts/install.sh
+
+# 立即执行一次本地复盘
+launchctl kickstart "gui/$(id -u)/local.flowtype.review"
+
+# 停止三个任务并取消登录启动，保留应用、模型、签名和数据
+"$HOME/Library/Application Support/FlowType/venv/bin/python" Scripts/agents.py --unload
+```
+
+应用、推理和复盘对应 `~/Library/LaunchAgents/local.flowtype.{input,service,review}.plist`。日志在 `~/Library/Logs/FlowType/`，状态在 `~/.config/flowtype/status.json`。运行文件和模型在 `~/Library/Application Support/FlowType/`。请保留其中的 `signing/`，固定的独立签名钥匙串和证书指纹用于维持跨版本应用身份。重新授权最终由 macOS 决定。
+
+## 许可证
+
+[MIT](LICENSE)
