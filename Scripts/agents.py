@@ -96,6 +96,7 @@ if __name__ == "__main__":
     if "service" in selected:
         for source in (project / "Service").glob("*.py"):
             shutil.copyfile(source, service / source.name)
+        shutil.copyfile(project / "Scripts/local_model.py", service / "local_model.py")
         subprocess.run([python, service / "storage.py", "--review"], check=True)
     for job in selected:
         install(job)

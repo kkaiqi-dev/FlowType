@@ -4,6 +4,79 @@ import SQLite3
 
 #if FLOWTYPE_PREVIEW
 @main struct HubTests {
+    private static func checkPolishing() throws {
+        // FLOWTYPE_PREVIEW keeps both files in a unique temporary directory.
+        defer {
+            for name in ["config.json", "keys.json"] { try? FileManager.default.removeItem(at: Files.url(name)) }
+        }
+        try Files.store(["custom_config": "keep", "polish_level": "unknown"], "config.json")
+        var prefs = Preferences()
+        precondition(prefs.polishLevel == "natural" && prefs.appStyle && prefs.fastPath && prefs.learnFillers)
+        prefs.appStyle = false
+        prefs.fastPath = false
+        prefs.learnFillers = false
+        for level in Preferences.polishLevels {
+            prefs.polishLevel = level
+            try prefs.save()
+            let stored = Files.dictionary("config.json")
+            precondition(stored["custom_config"] as? String == "keep")
+            precondition(stored["polish_level"] as? String == level)
+            for key in ["app_style", "fast_path", "learn_fillers"] {
+                precondition(stored[key] as? Bool == false)
+            }
+            precondition(Preferences() == prefs)
+        }
+        for preset in PolishPreset.allCases {
+            preset.apply(to: &prefs)
+            precondition(PolishPreset(prefs) == preset)
+        }
+        PolishPreset.deepseek.apply(to: &prefs)
+        let deepseek = prefs.endpoint
+        let previous = [deepseek: "old-example", Preferences.localQwenURL: "other-server"]
+        try Files.store(previous, "keys.json")
+        var changes = ModelKeyChanges()
+        changes.enter("new-example", for: deepseek)
+        PolishPreset.localQwen.apply(to: &prefs)
+        precondition(prefs.provider == "openai" && prefs.model == "local-qwen3")
+        precondition(prefs.endpoint == "http://127.0.0.1:49362/v1" && prefs.usesLocalQwen)
+        precondition(changes.value(prefs.endpoint).isEmpty)
+        try changes.save(for: prefs)
+        changes.enter("ignored-example", for: prefs.endpoint)
+        try changes.save(for: prefs)
+        precondition(Files.dictionary("keys.json") as? [String:String] == previous)
+        try prefs.save()
+        precondition(PolishPreset(Preferences()) == .localQwen)
+        prefs.base += "/"
+        precondition(prefs.usesLocalQwen)
+        // A custom model may use the same local port with its own API key.
+        // Switching to the experimental preset must not store that draft.
+        prefs.model = "another-model"
+        precondition(PolishPreset(prefs) == .custom && changes.hasKey(prefs.endpoint))
+        changes.enter("custom-draft", for: prefs.endpoint)
+        PolishPreset.localQwen.apply(to: &prefs)
+        try changes.save(for: prefs)
+        precondition(Files.dictionary("keys.json") as? [String:String] == previous)
+        changes.clearDraft()
+        precondition(changes.value(prefs.endpoint).isEmpty)
+        prefs.base = "https://example.com/v1"
+        precondition(!prefs.usesLocalQwen && PolishPreset(prefs) == .custom)
+        try changes.save(for: prefs)
+        precondition(Files.dictionary("keys.json") as? [String:String] == previous)
+        changes.enter("custom-example", for: prefs.endpoint)
+        changes.remove(deepseek)
+        try changes.save(for: prefs)
+        let stored = Files.dictionary("keys.json") as? [String:String]
+        precondition(stored == [Preferences.localQwenURL: "other-server", prefs.endpoint: "custom-example"])
+        for code in ["zh-Hans", "en"] {
+            L10n.apply(code)
+            precondition(Preferences.polishLevels.map(L10n.polishTitle) ==
+                         (code == "en" ? ["Verbatim", "Natural", "Concise"] : ["原样", "自然", "精简"]))
+            let notes = LearningNotes(["fillers": ["就是说", "you know"]])
+            precondition(notes.fillers == ["就是说", "you know"])
+        }
+        L10n.apply("zh-Hans")
+    }
+
     @MainActor static func render<V: View>(_ screen: V, as name: String, size: CGSize? = nil, dark: Bool = false) throws {
         let host = NSHostingController(rootView: screen)
         host.sizingOptions = size == nil ? [.preferredContentSize, .intrinsicContentSize] : []
@@ -27,11 +100,16 @@ import SQLite3
         win.orderOut(nil)
     }
     @MainActor static func main() throws {
+        try FileManager.default.createDirectory(at: Files.home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: Files.home) }
+        try checkPolishing()
+        if CommandLine.arguments.contains("--settings-only") {
+            print("PASS polishing settings, preset selection and endpoint-scoped credentials")
+            return
+        }
         let app = NSApplication.shared
         _ = app.setActivationPolicy(.accessory)
         app.finishLaunching()
-        try FileManager.default.createDirectory(at: Files.home, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: Files.home) }
         let model = HubModel(Preferences())
         precondition(model.prefs.vocabulary.isEmpty)
         precondition(L10n.resolve("system", preferred: ["en-US", "zh-Hans-FI"]) == "en")
@@ -51,7 +129,8 @@ import SQLite3
         model.devices = [MicSource(id: "demo", name: "USB Microphone")]
         model.mic = ""
         model.level = { 0.6 }
-        model.notes = LearningNotes(["hotwords":["Qwen", "FlowType"], "preferences":["中英文之间留空格"], "samples":3, "edits":1])
+        model.notes = LearningNotes(["hotwords":["Qwen", "FlowType"], "preferences":["中英文之间留空格"],
+                                     "fillers":["就是说", "you know"], "samples":3, "edits":1])
         var db: OpaquePointer?
         precondition(sqlite3_open(Files.url("history.sqlite3").path, &db) == SQLITE_OK)
         precondition(sqlite3_exec(db, """
@@ -71,6 +150,7 @@ import SQLite3
             try model.commit(prefs)
             precondition(L10n.code == code && Preferences().language == code)
             precondition(model.notes.words == ["Qwen", "FlowType"])
+            precondition(model.notes.fillers == ["就是说", "you know"])
             precondition(model.notes.preferences.first == L("中英文之间留空格", "Add spaces between Chinese and English."))
             precondition(HubPage.activity.title == L("历史记录", "History"))
             model.page = .overview

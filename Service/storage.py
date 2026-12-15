@@ -12,6 +12,7 @@ ROOT = Path(os.environ.get("FLOWTYPE_HOME", Path.home() / ".config/flowtype"))
 SUPPORT = Path.home() / "Library/Application Support/FlowType"
 MODEL = SUPPORT / "model"
 DEFAULTS = {
+    "polish_level": "natural", "fast_path": True, "app_style": True, "learn_fillers": True,
     "trigger": "tap", "trigger_key": "fn", "tail_seconds": 0.3, "silence_ms": 50, "ocr_lines": 6,
     "mute": False, "sound": True, "sound_volume": 0.55, "provider": "openai", "model": "deepseek-flash",
     "base_url": "https://api.deepseek.com/v1", "timeout_ms": 1800, "vocabulary": [],
@@ -39,8 +40,14 @@ def settings():
     return DEFAULTS | read("config.json")
 
 
+def local_model(config):
+    return (config["provider"] == "openai" and
+            config.get("model", "").strip() == "local-qwen3" and
+            config["base_url"].strip().rstrip("/") == "http://127.0.0.1:49362/v1")
+
+
 def key_for(config):
-    if config["provider"] == "off":
+    if config["provider"] == "off" or local_model(config):
         return ""
     # A change of endpoint must never forward a key saved for another host.
     return read("keys.json").get(config["base_url"].strip().rstrip("/"), "")
@@ -93,7 +100,7 @@ def setup():
 def recent():
     with db() as con:
         return [r[0] for r in con.execute("""
-            SELECT coalesce(final,output) FROM history WHERE created>=? AND output<>''
+            SELECT coalesce(final,output) FROM history WHERE created>=? AND status<>'raw' AND output<>''
             ORDER BY created DESC LIMIT 3""", (time.time() - 600,))]
 
 
@@ -107,7 +114,7 @@ def review_week():
     for row in rows:
         if not row["ax_confirmed"]:
             row["total_ms"] = None
-    memory = language.review(rows)
+    memory = language.review(rows, learn_fillers=settings().get("learn_fillers", True))
     memory["ax_confirmed_samples"] = sum(row["ax_confirmed"] for row in rows)
     backend = sorted(row["backend_ms"] for row in rows if row["backend_ms"] is not None)
     if backend:

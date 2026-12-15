@@ -103,6 +103,10 @@ struct ContextTests {
                                                 secure: false, hasWindow: true))
         precondition(!ChatPaste.canUseResponder(bundle: "com.openai.codex", role: "AXTextArea",
                                                 secure: false, hasWindow: true))
+        precondition(AppSurface.classify("com.apple.mail") == .email)
+        precondition(AppSurface.classify("com.microsoft.VSCode") == .developer)
+        precondition(AppSurface.classify("com.tencent.xinwechat") == .chat)
+        precondition(AppSurface.classify("com.apple.mail.unknown") == .general)
         anchors()
         largeFields()
         chat()

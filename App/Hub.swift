@@ -20,7 +20,7 @@ enum HubPage: String, CaseIterable {
 }
 
 struct LearningNotes {
-    let words: [String]
+    let words, fillers: [String]
     private let rawPreferences, rawTips: [String]
     var preferences: [String] { rawPreferences.map(L10n.note) }
     var tips: [String] { rawTips.map(L10n.note) }
@@ -29,6 +29,7 @@ struct LearningNotes {
     let samples, edits: Int
     init(_ data: [String: Any]) {
         words = data["hotwords"] as? [String] ?? []
+        fillers = data["fillers"] as? [String] ?? []
         corrections = data["corrections"] as? [String: String] ?? [:]
         rawPreferences = data["preferences"] as? [String] ?? []
         rawTips = data["suggestions"] as? [String] ?? []
@@ -191,7 +192,7 @@ struct HubView: View {
     private var status: String {
         if !model.online { return L("等待识别服务", "Waiting for service") }
         if !model.ready { return L("等待设备或权限", "Check device or access") }
-        return model.cloud ? L("听写与润色", "Dictation & polish") : L("本地听写", "Local dictation")
+        return model.cloud && model.prefs.polishLevel != "raw" ? L("听写与润色", "Dictation & polish") : L("本地听写", "Local dictation")
     }
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 3) {

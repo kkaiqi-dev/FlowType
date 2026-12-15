@@ -21,11 +21,18 @@ FlowType is an existing bilingual menu bar app. For installation requests, use t
 
 ## Privacy and troubleshooting
 
-- Start with local transcription. Fresh installs have no cloud key. Polish and translation need a configured provider, otherwise the original transcript is returned. For cloud use let the user enter their own key in Settings. Explain costs and disclosure of text, app/window, preceding text, recent history, vocabulary, preferences and matching OCR terms. Audio and screenshot pixels stay local. Keep existing preferences on updates.
+- Start with local transcription. Fresh installs have no cloud key. Natural is the default. Basic cleanup and short-phrase routing work offline. Verbatim skips rewriting. If a translation request fails, return the original transcript. When upgrading to 1.3, use the full installer so the service, policy and optional worker entry point update together. For cloud use let the user enter their own key in Settings. Explain costs and disclosure of text, app/window, preceding text, recent history, vocabulary, preferences and matching OCR terms. Audio and screenshot pixels stay local. Keep existing preferences on updates.
 - Never paste credentials, history, clipboard content, signing material or raw logs into chat, issues, commits or archives. ~/.config/flowtype/ contains plaintext keys.json, .token, config.json, memory.json, history.sqlite3 and possibly pending/ audio after failures. Preserve these files. Read only necessary diagnostics locally. Report redacted errors.
 - Check ~/Library/Logs/FlowType/{input,service,review}.log and the corresponding gui/UID/local.flowtype.{input,service,review} jobs. The service binds 127.0.0.1 port 49361. On a conflict use `lsof -nP -iTCP:49361 -sTCP:LISTEN` and identify the owner. Never send a token to a foreign listener. Do not expose this port.
 - Interrupted download with existing weights can skip missing files on rerun. With the installed environment, resume the exact hf download command from Scripts/install.sh using the support variable below, then rerun the full installer. For corrupt weights use the same pinned download with --force-download. Keep checksum verification. For signing errors preserve signing/ and diagnose Scripts/sign.sh before changing any identity.
 - If the service works but text only copies, check Accessibility, active editable focus, secure input and window changes. Custom chat UIs may allow a paste request without readable confirmation. See README for lastDelivery meanings.
+
+## Version 1.3 development
+
+- Keep Shared/Sources/FlowTypeCore in the build. Run `swift run --package-path Shared CoreChecks` to validate the shared finish contract without Xcode. See [architecture](docs/MOBILE.md). Keep keyboard-extension code independent of AppKit and the Python runtime.
+- For synthetic cleanup comparisons use the installed Python and [Scripts/evaluate.py](Scripts/evaluate.py). The [history replay](docs/EVALUATION.md) requires an explicit request to evaluate local data. Never share private data or reports in a PR.
+- [Local Qwen3](docs/LOCAL_MODEL.md) is optional. Only run `bash Scripts/local-model.sh setup` when requested. Select the preset and save. The service manages a private worker. Do not start the developer HTTP server for normal use.
+- Run a full install after changing Service, Scripts/local_model.py or the finish protocol. Regular updates preserve model data and the local identity.
 
 ## Updates, tests and stopping
 
@@ -45,5 +52,5 @@ support="$HOME/Library/Application Support/FlowType"
 | Accessibility, OCR, insertion and edit tracking | App/Context.swift and App/main.swift |
 | Local API client and failed-audio recovery | App/Service.swift |
 | UI, preferences, bilingual strings | App/Hub.swift, Options.swift, Settings.swift, Localization.swift and both .lproj directories |
-| Local ASR, polish, deduplication, SQLite and daily learning | Service/server.py, language.py and storage.py |
+| Local ASR, polish, deduplication, SQLite and daily learning | Service/server.py, language.py, policy.py, storage.py and local_worker.py |
 | Build, per-user signing and LaunchAgents | Scripts/build.sh, sign.sh and agents.py |

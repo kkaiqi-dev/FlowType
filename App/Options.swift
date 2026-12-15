@@ -1,18 +1,15 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-private enum Preset: String, CaseIterable {
-    case deepseek = "DeepSeek Flash"
-    case gemini = "Gemini 2.5 Flash Lite"
-    case gemini3 = "Gemini 3.5 Flash Lite"
-    case custom = "OpenAI 兼容接口"
-    case off = "仅本地转写"
-
+private extension PolishPreset {
     var title: String {
         switch self {
-        case .custom: return L(rawValue, "OpenAI-compatible API")
-        case .off: return L(rawValue, "Local transcription only")
-        default: return rawValue
+        case .deepseek: return "DeepSeek Flash"
+        case .gemini: return "Gemini 2.5 Flash Lite"
+        case .gemini3: return "Gemini 3.5 Flash Lite"
+        case .localQwen: return L("本地 Qwen3（实验性）", "Local Qwen3 (experimental)")
+        case .custom: return L("OpenAI 兼容接口", "OpenAI-compatible API")
+        case .off: return L("仅本地转写", "Local transcription only")
         }
     }
 }
@@ -64,11 +61,10 @@ struct OptionsView: View {
     @ObservedObject var model: HubModel
     @State private var tab: OptionsTab
     @State private var prefs: Preferences
-    @State private var selection: Preset
+    @State private var selection: PolishPreset
     @State private var word = ""
     @State private var error = ""
-    @State private var key = ""
-    @State private var keys = Files.dictionary("keys.json") as? [String:String] ?? [:]
+    @State private var keyChanges = ModelKeyChanges()
     @State private var advanced = false
     private static var singleFnDisabled: Bool {
         (CFPreferencesCopyAppValue("AppleFnUsageType" as CFString, "com.apple.HIToolbox" as CFString) as? Int) == 0
@@ -79,13 +75,7 @@ struct OptionsView: View {
         _tab = State(initialValue: model.optionTab)
         let initial = model.prefs
         _prefs = State(initialValue: initial)
-        let preset: Preset
-        switch initial.provider {
-        case "gemini": preset = initial.model.hasPrefix("gemini-3") ? .gemini3 : .gemini
-        case "off": preset = .off
-        default: preset = initial.endpoint == "https://api.deepseek.com/v1" && initial.model == "deepseek-flash" ? .deepseek : .custom
-        }
-        _selection = State(initialValue: preset)
+        _selection = State(initialValue: PolishPreset(initial))
     }
     private var trigger: String { prefs.triggerKey == "option" ? L("左 ⌥", "Left ⌥") : "Fn" }
     private var triggerName: String { prefs.triggerKey == "option" ? L("左 Option", "Left Option") : "Fn" }
@@ -308,42 +298,93 @@ struct OptionsView: View {
     }
 
     private var recognition: some View {
-        VStack(alignment: .leading, spacing: 30) {
-            block(L("语音识别", "Speech recognition"), "waveform") {
-                row(L("本地模型", "On-device model"), L("音频留在本机，支持中英混说。",
-                                                       "Audio stays on your Mac. You can mix Chinese and English.")) {
+        VStack(alignment: .leading, spacing: 20) {
+            block(L("听写", "Dictation"), "waveform") {
+                row(L("本地识别", "On-device recognition"), L("音频留在本机，支持中英混说。",
+                                                           "Mix Chinese and English. Audio stays on your Mac.")) {
                     Text("Qwen3-ASR · 1.7B · 8bit").foregroundStyle(.secondary).fixedSize()
                 }
-            }
-            block(L("润色与翻译", "Polishing & translation"), "wand.and.stars") {
-                row(L("润色模型", "Polishing model"), L("断网、超时或无密钥时输入本地原稿。",
-                                                     "If you’re offline, the request times out or there’s no API key, FlowType inserts the local transcript.")) {
-                    Picker(L("润色模型", "Polishing model"), selection: $selection) {
-                        ForEach(Preset.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }.frame(width: controlWidth)
-                }
-                if selection == .custom {
-                    TextField(L("HTTPS 接口地址", "HTTPS endpoint"), text: $prefs.base)
-                        .onChange(of: prefs.base) { key = "" }
-                    TextField(L("模型名称", "Model name"), text: $prefs.model)
-                }
-                if selection != .off {
-                    HStack {
-                        Text(L("API 密钥", "API key"))
-                        SecureField(L("API 密钥", "API key"), text: $key, prompt: Text(keys[prefs.endpoint] == nil
-                            ? L("留空使用本地转写", "Leave blank for local transcription")
-                            : L("已保存 · 输入以更换", "Saved · Enter a new key to replace it")))
-                        if keys[prefs.endpoint] != nil {
-                            Button(L("移除", "Remove")) { keys[prefs.endpoint] = nil; key = "" }
-                                .accessibilityLabel(L("移除密钥", "Remove API key"))
+                row(L("润色程度", "Polishing level"), L10n.polishHint(prefs.polishLevel)) {
+                    Picker(L("润色程度", "Polishing level"), selection: $prefs.polishLevel) {
+                        ForEach(Preferences.polishLevels, id: \.self) { level in
+                            Text(L10n.polishTitle(level)).tag(level)
                         }
-                    }
-                    Text(L("启用后只发送文字，包含转写、光标前文、应用与标题、近期记录及匹配术语。仅本地转写时不向外部服务发送数据。",
-                           "The provider receives only text, including your transcript, text before the cursor, app name, window title, recent transcripts and matching terms. Local transcription sends no data to external services."))
-                        .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }.pickerStyle(.segmented).frame(width: L10n.english ? 255 : controlWidth)
                 }
-            }.textFieldStyle(.roundedBorder)
+                row(L("按应用调整风格", "Match the app"),
+                    L("根据聊天、编程、邮件或通用场景调整措辞，不自动翻译。",
+                      "Adapt to chat, coding, email or general writing. Never translate automatically.")) {
+                    Toggle(L("按应用调整风格", "Match the app"), isOn: $prefs.appStyle)
+                }.disabled(prefs.polishLevel == "raw")
+                if prefs.polishLevel == "natural" {
+                    row(L("短句加速", "Faster short phrases"),
+                        L("简单短句在本机直接整理，跳过润色模型。",
+                          "Handle simple phrases locally without waiting for the polishing model.")) {
+                        Toggle(L("短句加速", "Faster short phrases"), isOn: $prefs.fastPath)
+                    }
+                }
+            }
+            modelOptions
             advancedOptions
+        }
+    }
+
+    private var modelOptions: some View {
+        let picker = Binding<PolishPreset>(get: { selection }, set: { choice in
+            guard choice != selection else { return }
+            keyChanges.clearDraft()
+            choice.apply(to: &prefs)
+            selection = choice
+        })
+        return block(L("润色与翻译", "Polishing & translation"), "wand.and.stars") {
+            row(L("润色模型", "Polishing model"), selection == .off
+                ? L("自然和精简档仍按本机规则清理，原样档不改写。此模式不翻译。",
+                    "Natural and Concise still apply local cleanup rules. Verbatim makes no edits. Translation is off.")
+                : L("翻译不可用时保留原稿。", "If translation is unavailable, you get the original transcript.")) {
+                Picker(L("润色模型", "Polishing model"), selection: picker) {
+                    ForEach(PolishPreset.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.frame(width: controlWidth)
+            }
+            if selection == .custom {
+                TextField(L("接口地址（HTTPS 或本机）", "Endpoint (HTTPS or localhost)"),
+                          text: Binding(get: { prefs.base }, set: { address in
+                    if address != prefs.base { keyChanges.clearDraft() }
+                    prefs.base = address
+                }))
+                TextField(L("模型名称", "Model name"), text: $prefs.model)
+            }
+            if prefs.usesLocalQwen {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(L("无需密钥。首次在项目目录下载 1.7B 模型，保存后自动加载。加载时先使用本地规则。",
+                           "Run setup once in the project folder. Save to load the 1.7B model automatically. Local rules apply while it loads."))
+                    Text(verbatim: "bash Scripts/local-model.sh setup")
+                        .font(.system(size: 12, design: .monospaced))
+                        .textSelection(.enabled)
+                }.font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if selection != .off {
+                modelKeyField
+                Text(L("模型只接收文字，可能包含转写、光标前文、应用与标题、近期记录及匹配术语。选择“仅本地转写”可停用外部请求。",
+                       "The model may receive your transcript, preceding text, app name, window title, recent transcripts and matching terms. Choose “Local transcription only” to disable external requests."))
+                    .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }.textFieldStyle(.roundedBorder)
+    }
+
+    private var modelKeyField: some View {
+        let endpoint = prefs.endpoint
+        let saved = keyChanges.hasKey(endpoint)
+        let local = ["127.0.0.1", "localhost"].contains(URL(string: endpoint)?.host ?? "")
+        let prompt = saved ? L("已保存 · 输入以更换", "Saved · Enter a new key to replace it")
+            : local ? L("本机服务可留空", "Optional for local servers")
+            : L("留空使用本地处理", "Leave blank for on-device processing")
+        let binding = Binding(get: { keyChanges.value(endpoint) }, set: { keyChanges.enter($0, for: endpoint) })
+        return HStack {
+            Text(L("API 密钥", "API key"))
+            SecureField(L("API 密钥", "API key"), text: binding, prompt: Text(prompt)).id(endpoint)
+            if saved {
+                Button(L("移除", "Remove")) { keyChanges.remove(endpoint) }
+                    .accessibilityLabel(L("移除密钥", "Remove API key"))
+            }
         }
     }
 
@@ -388,6 +429,20 @@ struct OptionsView: View {
                         Spacer()
                         Text(date, format: .dateTime.month().day().hour().minute())
                     }.foregroundStyle(.secondary)
+                }
+            }
+            block(L("个人口头禅", "Filler words"), "text.bubble") {
+                row(L("学习口头禅", "Learn filler words"),
+                    L("从你反复删去的口头禅中学习，润色时结合语境处理。",
+                      "Learn which fillers you often delete and remove them when appropriate.")) {
+                    Toggle(L("学习口头禅", "Learn filler words"), isOn: $prefs.learnFillers)
+                }
+                if !n.fillers.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(L("已学习", "Learned")).foregroundStyle(.secondary).fixedSize()
+                        Text(n.fillers.joined(separator: "  ·  ")).lineSpacing(5)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }.accessibilityElement(children: .combine)
                 }
             }
             block(L("常见纠错", "Common corrections"), "character.book.closed") {
@@ -465,21 +520,6 @@ struct OptionsView: View {
                 height: min(680, (NSScreen.main?.visibleFrame.height ?? 900) - 90))
             .environment(\.locale, L10n.locale)
             .toggleStyle(.switch).background(Color.paper)
-            .onChange(of: selection) { _, choice in
-                key = ""
-                switch choice {
-                case .off: prefs.provider = "off"
-                case .deepseek:
-                    prefs.provider = "openai"; prefs.model = "deepseek-flash"
-                    prefs.base = "https://api.deepseek.com/v1"
-                case .gemini, .gemini3:
-                    prefs.provider = "gemini"
-                    prefs.model = choice == .gemini ? "gemini-2.5-flash-lite" : "gemini-3.5-flash-lite"
-                    prefs.base = "https://generativelanguage.googleapis.com/v1beta"
-                case .custom:
-                    prefs.provider = "openai"; prefs.model = ""; prefs.base = "https://api.openai.com/v1"
-                }
-            }
     }
     private func save() {
         if !word.isEmpty {
@@ -502,11 +542,19 @@ struct OptionsView: View {
                     error = L("请检查模型名称和 HTTPS 地址", "Check the model name and HTTPS endpoint.")
                     return
                 }
-                if !key.isEmpty { keys[prefs.endpoint] = key.trimmingCharacters(in: .whitespacesAndNewlines) }
             }
-            if keys != (Files.dictionary("keys.json") as? [String:String] ?? [:]) {
-                try Files.store(keys, "keys.json")
+            if prefs.usesLocalQwen {
+                let root = FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Library/Application Support/FlowType/local-model")
+                guard FileManager.default.isExecutableFile(atPath: root.appendingPathComponent("venv/bin/python").path),
+                      FileManager.default.fileExists(atPath: root.appendingPathComponent("1.7B/model.safetensors").path)
+                else {
+                    tab = .recognition
+                    error = L("请先在项目目录运行本地模型安装命令，再保存。", "Run the local model setup command in the project folder before saving.")
+                    return
+                }
             }
+            try keyChanges.save(for: prefs)
             try model.commit(prefs)
             model.options = false
         } catch {

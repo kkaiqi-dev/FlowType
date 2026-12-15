@@ -17,9 +17,11 @@ from pydantic import BaseModel, Field
 
 import language
 import storage as store
+from local_worker import TextWorker
 
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
+rewriter = TextWorker(store.SUPPORT)
 worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlx")
 model = None
 secret = ""
@@ -43,9 +45,14 @@ async def lifespan(app):
         raise RuntimeError("Missing local bearer token")
     language.prepare()
     await asyncio.get_running_loop().run_in_executor(worker, initialize)
-    yield
-    await language.close()
-    worker.shutdown(wait=True)
+    if store.local_model(store.settings()):
+        rewriter.warm()
+    try:
+        yield
+    finally:
+        await rewriter.stop()
+        await language.close()
+        worker.shutdown(wait=True)
 
 
 async def authenticate(request: Request):
@@ -62,8 +69,13 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 async def health():
     from urllib.parse import urlsplit
     cfg = store.settings()
+    if store.local_model(cfg):
+        rewriter.warm()
+    elif rewriter.startup is not None:
+        await rewriter.stop()
     local = cfg["provider"] == "openai" and urlsplit(cfg["base_url"]).hostname in ("localhost", "127.0.0.1")
     return {"ready": model is not None, "model": "Qwen3-ASR-1.7B-8bit",
+            "local_text_ready": rewriter.ready,
             "cloud": bool(store.key_for(cfg)) or local}
 
 
@@ -98,6 +110,7 @@ async def asr(request: Request):
 
 
 class Utterance(BaseModel):
+    schema_version: Literal[1] = Field(default=1, alias="schema")
     id: UUID
     mode: Literal["translate", "dictate"]
     raw: str = Field(min_length=1, max_length=100000)
@@ -127,7 +140,8 @@ async def _finish(u: Utterance):
             # Use the same offline polish path even when a live key is saved.
             config["provider"] = "off"
         text, status = await language.polish(u.raw, u.mode, u.context, store.recent(), config,
-                                             store.read("memory.json"), store.key_for(config))
+                                             store.read("memory.json"), store.key_for(config),
+                                             local_infer=rewriter.generate)
         if not text.strip() and status != "duplicate":
             text, status = u.raw, "error"
     except Exception:

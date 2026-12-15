@@ -16,6 +16,7 @@ final class FlowType: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
     private var recent = [String]()
     private var online = false
     private var cloud = false
+    private var localTextReady = false
     private var trusted = false
     private var retryMonitor: Timer?
     private var healthMonitor: Timer?
@@ -165,7 +166,7 @@ final class FlowType: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
     }
     private func diagnose() {
         let snapshot: JSON = ["language": L10n.code, "microphone": hasMic, "accessibility": trusted, "hotkey": keys.enabled,
-                              "service": online, "cloudConfigured": cloud,
+                              "service": online, "cloudConfigured": cloud, "localTextReady": localTextReady,
                               "sound": prefs.sound, "startPlays": startPlays,
                               "endPlays": endPlays, "soundFailures": soundFailures,
                               "lastDelivery": context.lastDelivery, "recording": take?.phase == .recording,
@@ -203,6 +204,7 @@ final class FlowType: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
             guard let self else { return }
             self.online = response?["ready"] as? Bool ?? false
             self.cloud = response?["cloud"] as? Bool ?? false
+            self.localTextReady = response?["local_text_ready"] as? Bool ?? false
             self.syncHub()
             if self.online && self.recent.isEmpty { self.history() }
             self.diagnose()
@@ -239,7 +241,7 @@ final class FlowType: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
             take = current
             // OCR supplies terms only to the language model. Don't capture
             // anything while the user is dictating entirely locally.
-            context.begin(current.id, ocrLines: cloud && screenAllowed ? prefs.lines : 0,
+            context.begin(current.id, ocrLines: cloud && !prefs.usesLocalQwen && prefs.polishLevel != "raw" && screenAllowed ? prefs.lines : 0,
                           pasteApps: prefs.pasteApps)
         case .discard:
             if take?.phase == .pending { _ = cancel() }
@@ -361,32 +363,33 @@ final class FlowType: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
             return
         }
         t.phase = .polishing
-        if cloud { pill.show(t.translating ? L("翻译中…", "Translating…") : L("润色中…", "Polishing…")) }
+        if cloud && (t.translating || prefs.polishLevel != "raw") { pill.show(t.translating ? L("翻译中…", "Translating…") : L("润色中…", "Polishing…")) }
         context.collect(t.id) { [weak self] data in
             guard let self, self.take === t else { return }
-            var body: JSON = ["id": t.id.uuidString, "raw": raw, "mode": t.translating ? "translate" : "dictate",
-                              "context": data, "asr_ms": t.cost]
-            body["elapsed_ms"] = t.elapsed
-            if t.audioMS > 0 { body["audio_ms"] = t.audioMS }
+            var benchmark = false
             #if FLOWTYPE_BENCHMARK
             if self.benchmark.active {
                 guard self.benchmark.checkTarget(), data["title"] == "FlowType Paste Test" else {
                     self.benchmark.fail("Target focus changed or AX unavailable"); return
                 }
-                body["benchmark"] = true
+                benchmark = true
                 self.benchmark.asrMS = t.cost
             }
             #endif
-            self.api.call("finish", json: body, timeout: Double(self.prefs.timeout)/1000 + 0.55) { [weak self] result in
+            let surface = WritingSurface(rawValue: data["style"] ?? "") ?? .general
+            let body = FinishRequest(id: t.id, mode: t.translating ? .translate : .dictate, raw: raw,
+                                     surface: self.prefs.appStyle ? surface : .general,
+                                     context: self.prefs.polishLevel == "raw" && !t.translating ? [:] : data,
+                                     asrMS: t.cost, elapsedMS: t.elapsed, audioMS: t.audioMS > 0 ? t.audioMS : nil,
+                                     benchmark: benchmark)
+            self.api.finish(body, timeout: Double(self.prefs.timeout)/1000 + 0.55) { [weak self] result in
                 guard let self, self.take === t else { return }
-                let status = result?["status"] as? String ?? "error"
-                if status == "duplicate" {
+                if result?.status == "duplicate" {
                     _ = self.cancel()
                     self.pill.show(L("输入框已有这段文字", "Already in the text field"), seconds: 1.4)
                     return
                 }
-                let output = result?["output"] as? String ?? ""
-                let text = output.isEmpty ? raw : output
+                let text = result?.insertion(for: body) ?? raw
                 #if FLOWTYPE_BENCHMARK
                 if self.benchmark.active {
                     guard self.benchmark.checkTarget() else { self.benchmark.fail("Target lost focus"); return }
@@ -398,14 +401,14 @@ final class FlowType: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
                 self.hub?.refresh()
                 self.recent.insert(text, at: 0)
                 self.recent = Array(self.recent.prefix(5))
-                let fallback = (status != "ok") && (t.translating || status != "offline")
+                let fallback = result?.usedFallback(for: body.mode) ?? true
                 if t.recovering {
                     self.take = nil
                     let board = NSPasteboard.general
                     board.clearContents()
                     if board.setString(text, forType: .string) {
                         if let dir = t.recovery { try? FileManager.default.removeItem(at: dir) }
-                        self.pill.show(fallback ? L("原稿已复制到剪贴板", "Transcript copied to clipboard") : L("已复制到剪贴板", "Copied to clipboard"), seconds: 1.6)
+                        self.pill.show(fallback ? L("本地结果已复制到剪贴板", "Local result copied to clipboard") : L("已复制到剪贴板", "Copied to clipboard"), seconds: 1.6)
                     } else { self.pill.show(L("已恢复，请在菜单中复制", "Recovered. Copy from the menu."), seconds: 2) }
                 } else {
                     self.paste(t, text, fallback: fallback)
@@ -426,8 +429,8 @@ final class FlowType: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
             }
             #endif
             if let dir = t.recovery { try? FileManager.default.removeItem(at: dir) }
-            if !pasted { self.pill.show(fallback ? L("原稿已复制到剪贴板", "Transcript copied to clipboard") : L("已复制到剪贴板", "Copied to clipboard"), seconds: 1.6) }
-            else if fallback { self.pill.show(t.translating ? L("翻译不可用 · 已输入原稿", "Translation unavailable. Inserted original.") : L("已输入本地原稿", "Inserted local transcript"), seconds: 1.5) }
+            if !pasted { self.pill.show(fallback ? L("本地结果已复制到剪贴板", "Local result copied to clipboard") : L("已复制到剪贴板", "Copied to clipboard"), seconds: 1.6) }
+            else if fallback { self.pill.show(t.translating ? L("翻译不可用 · 已输入原稿", "Translation unavailable. Inserted original.") : L("已使用本地结果", "Used local result"), seconds: 1.5) }
         }
     }
     @objc private func recover() {
@@ -464,7 +467,18 @@ final class FlowType: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
             menu.addItem(entry)
             return entry
         }
-        let status = online ? (cloud ? L("听写与润色", "Dictation and polishing") : L("本地听写", "On-device dictation")) : L("等待识别服务", "Waiting for transcription service")
+        let status: String
+        if !online {
+            status = L("等待识别服务", "Waiting for transcription service")
+        } else if prefs.polishLevel == "raw" {
+            status = L("原样听写", "Verbatim dictation")
+        } else if prefs.usesLocalQwen {
+            status = localTextReady ? L("本地 Qwen3 润色", "Local Qwen3 polishing")
+                                    : L("本地模型未就绪 · 规则清理", "Model not ready · Local rules")
+            if !localTextReady { refresh() }
+        } else {
+            status = cloud ? L("听写与润色", "Dictation and polishing") : L("本地听写", "On-device dictation")
+        }
         let open = row(L("打开 FlowType", "Open FlowType"), #selector(openHome))
         open.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)
         _ = row(take?.phase == .recording ? L("录音中", "Recording") : status)
@@ -481,7 +495,7 @@ final class FlowType: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         if !hasMic { _ = row(L("允许麦克风…", "Allow Microphone…"), #selector(requestMic)) }
         if !trusted { _ = row(L("允许辅助功能…", "Allow Accessibility…"), #selector(requestAX)) }
         else if !keys.enabled { _ = row(L("允许输入监控…", "Allow Input Monitoring…"), #selector(requestKeys)) }
-        if cloud && prefs.lines > 0 && !CGPreflightScreenCaptureAccess() {
+        if cloud && !prefs.usesLocalQwen && prefs.polishLevel != "raw" && prefs.lines > 0 && !CGPreflightScreenCaptureAccess() {
             _ = row(L("允许聊天区识别…", "Allow Chat Recognition…"), #selector(requestScreen))
         }
         if !Utterance.pending.isEmpty || !ramQueue.isEmpty { _ = row(L("重试暂存录音", "Retry Saved Recording"), #selector(recover)) }

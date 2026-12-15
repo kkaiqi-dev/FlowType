@@ -96,6 +96,50 @@ class Service(unittest.TestCase):
         self.assertEqual(result.status_code, 200, result.text)
         return result.json()
 
+    def test_schema_and_private_modes(self):
+        self.enable_cloud()
+        data = self.utterance("嗯，好的。")
+        invalid = self.client.post("/finish", headers=self.auth, json=data | {"schema": 2})
+        self.assertEqual(invalid.status_code, 422)
+        reply = self.post("/finish", data | {"schema": 1})
+        self.assertEqual((reply["status"], reply["output"]), ("fast", "好的。"))
+        self.store.write("config.json", {"polish_level": "raw"})
+        data = self.utterance("呃，明天。")
+        reply = self.post("/finish", data)
+        self.assertEqual((reply["status"], reply["output"]), ("raw", data["raw"]))
+        self.assertNotIn(data["raw"], self.store.recent())
+        self.assertFalse(self.cloud_calls)
+
+    def test_worker_does_not_send_keys_or_use_http(self):
+        from unittest.mock import AsyncMock
+        import server
+        endpoint = "http://127.0.0.1:49362/v1"
+        self.store.write("keys.json", {endpoint: "test-only"})
+        self.store.write("config.json", {"base_url": endpoint, "model": "local-qwen3"})
+        self.assertEqual(self.store.key_for(self.store.settings()), "")
+        self.assertEqual(self.store.key_for(self.store.settings() | {"model": "other"}), "test-only")
+        generate = AsyncMock(return_value={"choices": [{"message": {"content": "四点。"}}]})
+        with patch.object(server.rewriter, "generate", generate):
+            result = self.post("/finish", self.utterance())
+            self.assertEqual(result["status"], "ok")
+            self.assertFalse(self.cloud_calls)
+            self.assertNotIn("temporary-", str(generate.call_args))
+            self.assertNotIn("test-only", str(generate.call_args))
+
+    def test_weekly_filler_learning_is_optional(self):
+        for word in ("开会", "先等等", "之后再说"):
+            data = self.utterance("怎么说呢，" + word)
+            self.post("/finish", data)
+            self.post("/edit", {"id": data["id"], "final": word})
+        self.store.review_week()
+        self.assertEqual(self.store.read("memory.json")["fillers"], ["怎么说呢"])
+        sample = "怎么说呢，约个时间"
+        self.assertEqual(self.post("/finish", self.utterance(sample))["output"], "约个时间")
+        self.store.write("config.json", {"learn_fillers": False})
+        self.assertEqual(self.post("/finish", self.utterance(sample))["output"], sample)
+        self.store.review_week()
+        self.assertEqual(self.store.read("memory.json")["fillers"], [])
+
     def test_authentication(self):
         for method, path, kwargs in [
                 ("GET", "/history", {}), ("GET", "/health", {}),

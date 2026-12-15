@@ -9,6 +9,7 @@ from difflib import SequenceMatcher, get_close_matches
 from urllib.parse import urlsplit
 
 import httpx
+import policy
 from pypinyin import lazy_pinyin
 
 
@@ -17,7 +18,7 @@ _SYSTEM = """你是语音输入法。仅处理 JSON 中 raw 的口述内容。�
 去掉无意义的“嗯、呃、那个、就是说”等中英文口头填充词，保留有指代意义的词。
 合并结巴和重复短语，按说话人最后一次明确自纠为准（“三点不对四点”→“四点”）。
 适当断句，保留原意、语气、否定、数字和专名。仅在语音和语境吻合时参考术语、
-纠错和风格偏好。before 是光标前已有文字，不要重复。只输出本次应插入的纯文本。"""
+纠错和风格偏好。fillers 是用户常删的口头禅，仅在无实际含义时删除。before 是光标前已有文字，不要重复。只输出本次应插入的纯文本。"""
 _MODES = {
     "dictate": "保持原语言和中英混说，不要翻译。",
     "translate": "将清理后的原意译成自然英文。只输出英文译文，问句仍为问句。",
@@ -55,11 +56,12 @@ _PRIVATE = re.compile(
 )
 
 
-def deduplicate(before: str, generated: str) -> str:
+def deduplicate(before: str, generated: str, spoken: str = "") -> str:
     """Remove a literal suffix echoed by the model. Keep emoji joiners intact."""
     left = _ZERO.sub("", before)
     right = _ZERO.sub("", generated).strip()
-    prefix = left.rstrip()
+    prefix = left.rstrip(" \t")
+    original = _ZERO.sub("", spoken).strip()
     # Avoid deleting a coincidental single character or part of another word
     # (e.g. "scar" followed by "car", "run" followed by "running").
     for size in range(min(len(prefix), len(right)), 1, -1):
@@ -70,6 +72,9 @@ def deduplicate(before: str, generated: str) -> str:
             if previous.isascii() and previous.isalnum():
                 continue
         rest = right[size:]
+        # Content heard in the audio is not a model echo.
+        if rest and original.startswith(right[:size]):
+            return right
         if rest and right[size - 1].isascii() and right[size - 1].isalnum():
             if rest[0].isascii() and rest[0].isalnum():
                 continue
@@ -142,6 +147,7 @@ def _payload(raw, context, recent, config, memory):
                         if len(k) <= 24 and len(v) <= 24 and k.casefold() in folded},
         "preferences": _bounded(memory.get("preferences", []), 6, 180),
         "hotwords": _bounded(memory.get("hotwords", []), 32, 240),
+        "fillers": policy.fillers(config, memory),
         "raw": raw,
     }
     return json.dumps({k: v for k, v in data.items() if v},
@@ -186,45 +192,73 @@ def _content(provider, result):
 
 
 async def polish(raw: str, mode: str, context: dict, recent: list[str],
-                 config: dict, memory: dict, api_key: str) -> tuple[str, str]:
-    """Apply one absolute deadline, including connection, body and decoding."""
+                 config: dict, memory: dict, api_key: str, *, local_infer=None) -> tuple[str, str]:
+    """Run the same conservative local policy with or without a model."""
+    translating = mode == "translate"
+    if not translating and policy.level(config) == "raw":
+        return raw, "raw"
+    cleaned = policy.local_clean(raw, config, memory)
+    fallback = raw if translating else policy.local_style(cleaned, config, memory, context)
+    before = context.get("before", "")
+
+    def local(status):
+        return fallback, status
+
+    if not translating and policy.simple(cleaned, config, memory):
+        return local("fast")
     provider = config.get("provider")
     if not raw or provider not in ("gemini", "openai"):
-        return raw, "offline"
+        return local("offline")
     try:
         base = config["base_url"].strip().rstrip("/")
         model = config["model"].strip()
         parts = urlsplit(base)
         loopback = parts.hostname in ("localhost", "127.0.0.1")
         if not api_key and not (loopback and provider == "openai"):
-            return raw, "offline"
+            return local("offline")
         if not parts.hostname or parts.query or parts.fragment or parts.username or not model:
-            return raw, "error"
+            return local("error")
         if parts.scheme != "https" and not (loopback and parts.scheme == "http"):
-            return raw, "error"
-        deadline = min(15, max(.01, int(config.get("timeout_ms", 1600)) / 1000))
+            return local("error")
+        deadline = min(15, max(.01, int(config.get("timeout_ms", 1800)) / 1000))
         async with asyncio.timeout(deadline):
-            prompt = _payload(raw, context, recent, config, memory)
-            url, headers, body = _request(provider, base, model, api_key,
-                                          _SYSTEM + _MODES[mode], prompt)
-            response = await prepare().post(url, headers=headers, json=body, timeout=deadline)
-            response.raise_for_status()
-            generated = _content(provider, response.json())
+            # Keep full context in the local process for the experimental preset.
+            # The compact model only needs the spoken text.
+            experimental = (provider == "openai" and base == "http://127.0.0.1:49362/v1"
+                            and model == "local-qwen3")
+            if experimental:
+                prompt = json.dumps({"raw": cleaned}, ensure_ascii=False)
+                api_key = ""
+            else:
+                prompt = _payload(cleaned, context, recent, config, memory)
+            system = "\n".join((_SYSTEM, _MODES[mode], policy.instructions(config, context)))
+            url, headers, body = _request(provider, base, model, api_key, system, prompt)
+            if experimental and local_infer is not None:
+                # Production always uses the private worker. Only the standalone
+                # synthetic probe exercises the optional HTTP server.
+                generated = _content(provider, await local_infer(body))
+            else:
+                response = await prepare().post(url, headers=headers, json=body, timeout=deadline)
+                response.raise_for_status()
+                generated = _content(provider, response.json())
             if not isinstance(generated, str) or not _ZERO.sub("", generated).strip():
-                return raw, "error"
-            if "<think>" in generated or len(generated) > len(raw) * 5 + 64 + len(context.get("before", "")):
-                return raw, "error"
-            before = context.get("before", "")
-            text = deduplicate(before, generated)
+                return local("error")
+            if "<think>" in generated or len(generated) > len(raw) * 5 + 64 + len(before):
+                return local("error")
+            text = deduplicate(before, generated, cleaned)
             if not text:
-                # If only the existing context came back, preserve any new speech.
-                return (raw, "error") if deduplicate(before, raw) else ("", "duplicate")
+                if not deduplicate(before, cleaned):
+                    return "", "duplicate"
+                return local("error")
+            if not policy.safe(cleaned, text, config, memory, translating=translating):
+                return local("guarded")
+            if experimental and not translating:
+                text = policy.local_style(text, config, memory, context)
             return text, "ok"
     except (TimeoutError, httpx.TimeoutException):
-        return raw, "timeout"
+        return local("timeout")
     except Exception:
-        # Fail open to the *unmodified* ASR result. Never log the prompt or key.
-        return raw, "error"
+        return local("error")
 
 
 # Learn lexical substitutions only from explicit edits. Treat Latin technical
@@ -303,11 +337,11 @@ def _metrics(rows):
     for name in ("asr_ms", "polish_ms", "total_ms"):
         samples = sorted(r[name] for r in rows if isinstance(r.get(name), (float, int))
                          and math.isfinite(r[name]) and r[name] > 0
-                         and (name != "polish_ms" or r.get("status") != "offline"))
+                         and (name != "polish_ms" or r.get("status") not in ("offline", "fast", "raw")))
         if samples:
             latency[name] = {f"p{p}": round(samples[math.ceil(p * len(samples) / 100) - 1])
                              for p in (50, 95)}
-    cloud = [r for r in rows if r.get("status") in ("ok", "timeout", "error", "duplicate")]
+    cloud = [r for r in rows if r.get("status") in ("ok", "timeout", "error", "guarded", "duplicate")]
     timeouts = sum(r.get("status") == "timeout" for r in cloud)
     if len(cloud) >= 3 and timeouts / len(cloud) >= .2:
         suggestions.append("润色超时较多，优先切换快模型，或适当增加 timeout_ms。")
@@ -321,7 +355,7 @@ def _metrics(rows):
             "suggestions": suggestions}
 
 
-def review(rows: list[dict]) -> dict:
+def review(rows: list[dict], *, learn_fillers=True) -> dict:
     """Reduce seven days of samples. No network, full utterances or config writes."""
     replacements = defaultdict(Counter)
     styles = [Counter() for _ in _STYLE]
@@ -330,6 +364,8 @@ def review(rows: list[dict]) -> dict:
     for n, row in enumerate(rows):
         output = (row.get("output") or "").strip()
         final = (row.get("final") or "").strip()
+        if row.get("status") == "raw":
+            continue
         words = _terms(final or output)
         frequencies.update(words)
         last_seen.update(dict.fromkeys(words, n))
@@ -376,6 +412,7 @@ def review(rows: list[dict]) -> dict:
         if len(hotwords) >= 32:
             break
     return {
+        "fillers": policy.learn_fillers(rows) if learn_fillers else [],
         "samples": len(rows), "edits": edits, "corrections": corrections,
         "preferences": preferences, "hotwords": _bounded(hotwords, 32, 240),
         **_metrics(rows),

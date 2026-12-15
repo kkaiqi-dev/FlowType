@@ -63,6 +63,16 @@ private struct Transcript: View {
             result.append(item.status == "ok" ? L("译英", "Translated to English") :
                 L("翻译未完成 · 原稿", "Translation unavailable · Original transcript"))
         }
+        if item.mode == "dictate" {
+            switch item.status {
+            case "fast": result.append(L("短句加速", "Fast path"))
+            case "raw": result.append(L("原样", "Verbatim"))
+            case "guarded": result.append(L("校验回退", "Safety fallback"))
+            case "timeout", "error": result.append(L("本地回退", "Local fallback"))
+            case "offline" where item.raw != item.output: result.append(L("本地整理", "Local cleanup"))
+            default: break
+            }
+        }
         if item.final != nil { result.append(L("已改写", "Edited")) }
         return result.joined(separator: "  ·  ")
     }

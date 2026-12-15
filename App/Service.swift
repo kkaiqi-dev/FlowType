@@ -31,24 +31,32 @@ final class LocalService {
     }
     func send(_ route: String, json: JSON? = nil, wav: Data?, timeout: Double,
               completion: @escaping (JSON?, Bool) -> Void) {
+        let data = json.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+        request(route, wav: wav, json: data, timeout: timeout) { data, retry in
+            let value = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? JSON }
+            completion(value, retry)
+        }
+    }
+
+    func finish(_ body: FinishRequest, timeout: Double, completion: @escaping (FinishReply?) -> Void) {
+        guard let json = try? JSONEncoder().encode(body) else { completion(nil); return }
+        request("finish", wav: nil, json: json, timeout: timeout) { data, _ in
+            completion(data.flatMap { try? JSONDecoder().decode(FinishReply.self, from: $0) })
+        }
+    }
+
+    private func request(_ route: String, wav: Data?, json: Data?, timeout: Double,
+                         completion: @escaping (Data?, Bool) -> Void) {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:49361/" + route)!)
         request.timeoutInterval = timeout
         request.setValue(auth, forHTTPHeaderField: "Authorization")
-        if let wav {
+        if let body = wav ?? json {
             request.httpMethod = "POST"
-            request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
-            request.httpBody = wav
-        } else if let json {
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try? JSONSerialization.data(withJSONObject: json)
+            request.setValue(wav != nil ? "audio/wav" : "application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
         }
         session.dataTask(with: request) { data, response, error in
-            var value: JSON?
-            if let data, let http = response as? HTTPURLResponse, http.statusCode == 200 {
-                value = try? JSONSerialization.jsonObject(with: data) as? JSON
-            }
-            let result = value
+            let result = (response as? HTTPURLResponse)?.statusCode == 200 ? data : nil
             let retry = (error as? URLError).map { [.cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet].contains($0.code) } ?? false
             DispatchQueue.main.async { completion(result, retry) }
         }.resume()
@@ -79,19 +87,7 @@ final class Utterance {
     var audioMS: Int { wavs.reduce(0) { $0 + max(0, $1.count - 44) } / 32 }
     var elapsed: Int { Int((DispatchTime.now().uptimeNanoseconds - startedStop.uptimeNanoseconds) / 1_000_000) }
     var text: String { Self.join((0..<results.count).compactMap { results[$0] }) }
-    static func join(_ parts: [String]) -> String {
-        var text = ""
-        for str in parts {
-            let item = str.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !item.isEmpty else { continue }
-            if let a = text.last, let b = item.first,
-               a.isASCII && b.isASCII && (a.isLetter || a.isNumber || ".,!?;:)".contains(a)) && (b.isLetter || b.isNumber) {
-                text += " "
-            }
-            text += item
-        }
-        return text
-    }
+    static func join(_ parts: [String]) -> String { TranscriptSegments.join(parts) }
 
     static var pending: [URL] {
         let dirs = (try? FileManager.default.contentsOfDirectory(at: Files.url("pending"), includingPropertiesForKeys: nil)) ?? []

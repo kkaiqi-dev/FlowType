@@ -20,6 +20,10 @@ enum Files {
 }
 
 struct Preferences: Equatable {
+    static let polishLevels = ["raw", "natural", "concise"]
+    static let localQwenURL = "http://127.0.0.1:49362/v1"
+    static let localQwenModel = "local-qwen3"
+
     var language: String
     var microphone: String
     var appearance: String
@@ -31,6 +35,10 @@ struct Preferences: Equatable {
     var mute: Bool
     var sound: Bool
     var soundVolume: Double
+    var polishLevel: String
+    var appStyle: Bool
+    var fastPath: Bool
+    var learnFillers: Bool
     var provider: String
     var model: String
     var base: String
@@ -52,6 +60,11 @@ struct Preferences: Equatable {
         mute = dict["mute"] as? Bool ?? false
         sound = dict["sound"] as? Bool ?? true
         soundVolume = min(1, max(0.1, dict["sound_volume"] as? Double ?? 0.55))
+        let level = dict["polish_level"] as? String ?? "natural"
+        polishLevel = Self.polishLevels.contains(level) ? level : "natural"
+        appStyle = dict["app_style"] as? Bool ?? true
+        fastPath = dict["fast_path"] as? Bool ?? true
+        learnFillers = dict["learn_fillers"] as? Bool ?? true
         provider = dict["provider"] as? String ?? "openai"
         model = dict["model"] as? String ?? "deepseek-flash"
         base = dict["base_url"] as? String ?? "https://api.deepseek.com/v1"
@@ -72,15 +85,88 @@ struct Preferences: Equatable {
         while url.hasSuffix("/") { url.removeLast() }
         return url
     }
+
+    var usesLocalQwen: Bool {
+        provider == "openai" && model == Self.localQwenModel && endpoint == Self.localQwenURL
+    }
+
     func save() throws {
         var data = Files.dictionary("config.json")
         data.merge(["language": language, "microphone": microphone, "appearance": appearance,
                     "trigger_key": triggerKey, "trigger": dual ? "dual" : "tap",
                     "tail_seconds": tail, "silence_ms": silence,
                     "ocr_lines": lines, "mute": mute, "sound": sound, "sound_volume": soundVolume, "provider": provider,
+                    "polish_level": polishLevel, "app_style": appStyle,
+                    "fast_path": fastPath, "learn_fillers": learnFillers,
                     "model": model, "base_url": endpoint, "vocabulary": vocabulary,
                     "paste_apps": Preferences.canonical(pasteApps),
                     "timeout_ms": timeout]) { _, new in new }
         try Files.store(data, "config.json")
+    }
+}
+
+enum PolishPreset: CaseIterable {
+    case deepseek, gemini, gemini3, localQwen, custom, off
+
+    init(_ prefs: Preferences) {
+        switch prefs.provider {
+        case "off": self = .off
+        case "gemini": self = prefs.model.hasPrefix("gemini-3") ? .gemini3 : .gemini
+        default:
+            if prefs.usesLocalQwen { self = .localQwen }
+            else if prefs.endpoint == "https://api.deepseek.com/v1" && prefs.model == "deepseek-flash" {
+                self = .deepseek
+            } else { self = .custom }
+        }
+    }
+
+    func apply(to prefs: inout Preferences) {
+        switch self {
+        case .off:
+            prefs.provider = "off"
+        case .deepseek:
+            prefs.provider = "openai"
+            prefs.model = "deepseek-flash"
+            prefs.base = "https://api.deepseek.com/v1"
+        case .gemini, .gemini3:
+            prefs.provider = "gemini"
+            prefs.model = self == .gemini ? "gemini-2.5-flash-lite" : "gemini-3.5-flash-lite"
+            prefs.base = "https://generativelanguage.googleapis.com/v1beta"
+        case .localQwen:
+            prefs.provider = "openai"
+            prefs.model = Preferences.localQwenModel
+            prefs.base = Preferences.localQwenURL
+        case .custom:
+            prefs.provider = "openai"
+            prefs.model = ""
+            prefs.base = "https://api.openai.com/v1"
+        }
+    }
+}
+
+// Keep only endpoint names in view state. A new secret is scoped to the endpoint
+// shown when it was entered and never copied into another preset or local Qwen.
+struct ModelKeyChanges {
+    private let saved = Set(Files.dictionary("keys.json").keys)
+    private var removed = Set<String>()
+    private var draft: (endpoint: String, key: String)?
+
+    func hasKey(_ endpoint: String) -> Bool { saved.contains(endpoint) && !removed.contains(endpoint) }
+    func value(_ endpoint: String) -> String { draft?.endpoint == endpoint ? draft?.key ?? "" : "" }
+    mutating func clearDraft() { draft = nil }
+    mutating func enter(_ key: String, for endpoint: String) { draft = (endpoint, key) }
+    mutating func remove(_ endpoint: String) {
+        removed.insert(endpoint)
+        if draft?.endpoint == endpoint { clearDraft() }
+    }
+
+    func save(for prefs: Preferences) throws {
+        let key = prefs.provider == "off" || prefs.usesLocalQwen
+            ? "" : value(prefs.endpoint).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty || !removed.isEmpty else { return }
+        var stored = Files.dictionary("keys.json")
+        for endpoint in removed { stored[endpoint] = nil }
+        if !key.isEmpty { stored[prefs.endpoint] = key }
+        try Files.store(stored, "keys.json")
     }
 }

@@ -16,5 +16,5 @@ extra=()
 if [[ "${FLOWTYPE_BENCHMARK:-0}" == 1 ]]; then
     extra=(-D FLOWTYPE_BENCHMARK Tests/LatencyRun.swift)
 fi
-swiftc -swift-version 5 -target arm64-apple-macosx15.0 -O -whole-module-optimization App/*.swift ${extra[@]+"${extra[@]}"} -o "$app/Contents/MacOS/FlowType"
+swiftc -swift-version 5 -target arm64-apple-macosx15.0 -O -whole-module-optimization Shared/Sources/FlowTypeCore/*.swift App/*.swift ${extra[@]+"${extra[@]}"} -o "$app/Contents/MacOS/FlowType"
 Scripts/sign.sh "$app"

@@ -235,6 +235,24 @@ private struct FocusedInput {
     }
 }
 
+// Use stable bundle IDs locally. Only the coarse style travels to the service.
+enum AppSurface {
+    static func classify(_ bundle: String) -> WritingSurface {
+        switch bundle.lowercased() {
+        case "com.tencent.xinwechat", "com.tencent.weworkmac", "com.bytedance.feishu",
+             "com.bytedance.lark", "com.larksuite.lark", "com.tinyspeck.slackmacgap",
+             "com.apple.ichat", "com.hnc.discord", "com.microsoft.teams2", "net.whatsapp.whatsapp",
+             "ru.keepcoder.telegram": return .chat
+        case "com.apple.mail", "com.microsoft.outlook", "org.mozilla.thunderbird",
+             "com.readdle.smartemail-macos", "com.superhuman.mail": return .email
+        case "com.openai.codex", "com.microsoft.vscode", "com.apple.dt.xcode", "com.todesktop.230313mzl4w4u92",
+             "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable",
+             "com.mitchellh.ghostty", "com.github.atom", "com.jetbrains.intellij": return .developer
+        default: return .general
+        }
+    }
+}
+
 enum ChatExcerpt {
     private static let clients: Set<String> = [
         "com.tencent.xinwechat", "com.tencent.weworkmac", "com.bytedance.feishu",
@@ -458,7 +476,7 @@ final class ContextBridge {
             let input = await session.target.value
             guard sessions[id] === session, let input else { completion([:]); return }
             // Never block a short dictation waiting for OCR.
-            let context = ["app": input.app, "title": input.title,
+            let context = ["style": AppSurface.classify(input.bundle).rawValue, "app": input.app, "title": input.title,
                            "before": input.anchor?.before ?? "", "ocr": session.snippet]
             session.vision?.cancel()
             session.snippet = ""

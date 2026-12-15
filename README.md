@@ -8,7 +8,7 @@ Speech recognition runs on your Mac. The model stays loaded between sessions and
 
 **Apple Silicon · macOS 15 or later · [MIT](LICENSE)**
 
-[Install](#install) · [First dictation](#first-dictation) · [Shortcuts](#shortcuts) · [Privacy](#privacy) · [Maintenance](#maintenance)
+[What’s new in 1.3](CHANGELOG.md) · [Install](#install) · [First dictation](#first-dictation) · [Shortcuts](#shortcuts) · [Privacy](#privacy) · [Maintenance](#maintenance)
 
 ## Install
 
@@ -82,13 +82,32 @@ Choose **Open FlowType** from the waveform menu. Closing the window keeps dictat
 - **Dictionary** accepts individual terms, batches or UTF-8 CSV files. Quote phrases containing commas. Saved terms apply to the next dictation. You can pin recent terms to keep them.
 - **Personalization** shows recurring corrections, style preferences and timing suggestions. A local review at 03:15 uses the last seven days to update up to 24 corrections, 32 recent terms and a limited set of preferences. Suggestions never change settings automatically.
 
+## How much should FlowType edit?
+
+Choose a level in **Speech & polish**. Your existing provider and dictionary carry over on upgrade.
+
+| Level | What happens |
+| --- | --- |
+| Verbatim | Insert the original ASR text. Dictation skips the polishing model. Fn + Left Shift still requests translation. |
+| Natural (default) | Remove clear hesitations and stutters, keep the speaker's tone and handle explicit corrections. Common replies like “Sounds good” can skip model inference. |
+| Concise | Tighten wording and remove redundant phrasing. Local rules make a few conservative edits. A capable model can restructure longer sentences. |
+
+For example, “嗯，明天下午三点，不对，四点见。” becomes “明天下午四点见。” The word 那个 stays in “那个蓝色的按钮在哪儿？” because it identifies a particular button.
+
+- **Faster short phrases** applies to Natural. Ambiguous phrases and translation still take the model path if configured.
+- **Match the app** recognizes selected native chat, development and mail apps by bundle ID. Unknown apps use general style. This never translates automatically. Local rules handle narrow formatting cases such as dictionary capitalization in developer tools. Cloud prompts can also adapt phrasing.
+- **Personalization → Learn filler words** looks for a small set of recurring phrases deleted at pauses in at least three edits, with at least 75% agreement among applicable edits. The daily review keeps up to eight markers. Disable it to stop applying suggestions immediately. The next review clears the list.
+- **History** marks fast, verbatim and fallback results. Check the original transcript if a result looks wrong. The validator checks numbers, negations, certain names, technical identifiers and question marks. It can miss changes or reject valid edits.
+
 ## Optional rewriting and translation
 
-Open **Speech & polish → Polishing & translation**, choose a provider, enter your own API key and save. DeepSeek Flash is the default preset. FlowType also supports Gemini Flash Lite and OpenAI-compatible endpoints. Provider charges may apply.
+For an offline text model, follow the [local Qwen3 setup and benchmarks](docs/LOCAL_MODEL.md). This optional worker has a stricter edit limit than a cloud model and may leave complex phrasing alone.
+
+For cloud processing, open **Speech & polish → Polishing & translation**, choose a provider, enter your own API key and save. DeepSeek Flash is the default preset. FlowType also supports Gemini Flash Lite and OpenAI-compatible endpoints. Provider charges may apply.
 
 For a custom provider, enter the API root, such as `https://api.openai.com/v1`. A local OpenAI-compatible server can use `http://127.0.0.1:8000/v1` with a blank key. Requests use direct IPv4 connections without environment proxies or redirects. The default timeout is 1,800 ms, configurable through `timeout_ms` in `config.json`.
 
-If no provider is configured, the request fails or the timeout expires, FlowType returns the local transcript, including in translation mode. Choose **Local transcription only** to keep dictation offline.
+If the model is unavailable, times out or fails validation, dictation uses the local cleanup result. Failed translations keep the original transcript. Choose **Local transcription only** to keep dictation offline.
 
 ## Privacy
 
@@ -130,4 +149,4 @@ Check `lastDelivery` if text is missing. The value `inserted` means FlowType ver
 
 Only confirmed insertions count toward end-to-end latency (`total_ms`). Timing starts when you trigger stop and excludes clipboard restoration. Unconfirmed results contribute only backend timing (`backend_ms`). The synthetic ASR test measures local requests. To check actual insertion, repeat the TextEdit test above.
 
-See [AGENTS.md](AGENTS.md) for troubleshooting, component locations and development instructions.
+See [AGENTS.md](AGENTS.md) for installation and troubleshooting, [offline evaluation](docs/EVALUATION.md) for reproducible comparisons, and [the shared Swift core and mobile plan](docs/MOBILE.md) for the iOS architecture. There is no mobile app in this release.

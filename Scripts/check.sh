@@ -14,7 +14,7 @@ echo
 mkdir -p .build
 work=$(mktemp -d .build/smoke.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
-swiftc -swift-version 5 -target arm64-apple-macosx15.0 App/Settings.swift App/Service.swift Tests/LiveASR.swift -o "$work/test"
+swiftc -swift-version 5 -target arm64-apple-macosx15.0 Shared/Sources/FlowTypeCore/*.swift App/Settings.swift App/Service.swift Tests/LiveASR.swift -o "$work/test"
 # Render to files only, never to the user's speakers.
 check_language() {
     say -v "$1" -o "$work/$2.aiff" "$3"
