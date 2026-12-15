@@ -159,10 +159,17 @@ private enum FieldAX {
 // AXFocusedUIElement. Restrict this fallback to known hosts and the exact window.
 // Never manufacture a click, focus a different control, or send a Return key.
 enum ChatPaste {
-    static func canUseResponder(bundle: String, role: String?, secure: Bool, hasWindow: Bool) -> Bool {
-        guard !secure, hasWindow, ["com.openai.codex", "com.openai.chat", "com.tencent.xinwechat",
-              "com.tencent.weworkmac", "com.bytedance.feishu", "com.bytedance.lark",
-              "com.larksuite.lark", "com.tinyspeck.slackmacgap"].contains(bundle) else { return false }
+    static let builtIn = ["com.openai.codex", "com.openai.chat", "com.tencent.xinwechat",
+                          "com.tencent.weworkmac", "com.bytedance.feishu", "com.bytedance.lark",
+                          "com.larksuite.lark", "com.tinyspeck.slackmacgap"]
+
+    static func canUseResponder(bundle: String, role: String?, secure: Bool, hasWindow: Bool,
+                                chosen: [String] = []) -> Bool {
+        guard !secure, hasWindow else { return false }
+        // A host the user added by hand is consent for any role, including the read-only
+        // AXTextArea a terminal reports. Curated hosts keep the narrower role check.
+        if chosen.contains(bundle) { return true }
+        guard builtIn.contains(bundle) else { return false }
         guard let role else { return true }
         return ["AXWindow", "AXWebArea", "AXGroup", "AXUnknown", "AXScrollArea"].contains(role)
     }
@@ -179,7 +186,7 @@ private struct FocusedInput {
     let useResponder: Bool
     var canPaste: Bool { field != nil || useResponder }
 
-    static func current(_ client: NSRunningApplication) -> Self? {
+    static func current(_ client: NSRunningApplication, chosen: [String] = []) -> Self? {
         guard client.isActive, AXIsProcessTrusted(), !IsSecureEventInputEnabled() else { return nil }
         let pid = client.processIdentifier
         let ax = AXUIElementCreateApplication(pid)
@@ -210,7 +217,7 @@ private struct FocusedInput {
         let window = FieldAX.element(ax, kAXFocusedWindowAttribute)
         let title = window.flatMap { FieldAX.attr($0, kAXTitleAttribute) as? String } ?? ""
         let responder = field == nil && ChatPaste.canUseResponder(bundle: policyHost, role: focusedRole,
-                            secure: IsSecureEventInputEnabled(), hasWindow: window != nil)
+                            secure: IsSecureEventInputEnabled(), hasWindow: window != nil, chosen: chosen)
         return Self(pid: pid, app: client.localizedName ?? "", bundle: bundle,
                     title: String(title.prefix(140)), window: window, field: field, anchor: anchor, useResponder: responder)
     }
@@ -311,13 +318,15 @@ enum ChatExcerpt {
 
 private final class PendingInput {
     let target: Task<FocusedInput?, Never>
+    let chosen: [String]
     var vision: Task<Void, Never>?
     var snippet = ""
 
-    init(_ client: NSRunningApplication?, lines: Int) {
+    init(_ client: NSRunningApplication?, lines: Int, chosen: [String]) {
+        self.chosen = chosen
         target = Task.detached(priority: .userInitiated) {
             guard !Task.isCancelled, let client else { return nil }
-            return FocusedInput.current(client)
+            return FocusedInput.current(client, chosen: chosen)
         }
         guard lines > 0 else { return }
         vision = Task { @MainActor [weak self, target] in
@@ -434,9 +443,9 @@ final class ContextBridge {
     private var tracking: TrackedEdit?
     private var staged: (id: UUID, backup: PasteBackup, completion: (Bool) -> Void)?
 
-    func begin(_ id: UUID, ocrLines: Int) {
+    func begin(_ id: UUID, ocrLines: Int, pasteApps: [String] = []) {
         cancel(id)
-        sessions[id] = PendingInput(NSWorkspace.shared.frontmostApplication, lines: ocrLines)
+        sessions[id] = PendingInput(NSWorkspace.shared.frontmostApplication, lines: ocrLines, chosen: pasteApps)
     }
 
     func cancel(_ id: UUID) {
@@ -460,12 +469,14 @@ final class ContextBridge {
     func paste(_ text: String, id: UUID, completion: @escaping (Bool) -> Void) {
         lastDelivery = "pending"
         guard let session = sessions[id], !text.isEmpty else { completion(false); return }
+        let chosen = session.chosen
         Task { @MainActor in
             let original = await session.target.value
             let current = await Task.detached(priority: .userInitiated) {
                 guard let original, original.canPaste,
                       let client = NSRunningApplication(processIdentifier: original.pid),
-                      let input = FocusedInput.current(client), input.sameTarget(original) else { return nil as FocusedInput? }
+                      let input = FocusedInput.current(client, chosen: chosen),
+                      input.sameTarget(original) else { return nil as FocusedInput? }
                 return input
             }.value
             guard sessions[id] === session else { return }

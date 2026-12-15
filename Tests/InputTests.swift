@@ -131,6 +131,14 @@ struct InputTests {
         precondition(!t.ready)
         t.results[0] = "Hello"
         precondition(t.ready && t.text == "Hello World!")
+        // Chosen paste hosts are matched against a lowercased bundle id, so they are
+        // stored in one canonical form, without blanks or duplicates, order preserved.
+        precondition(Preferences.canonical(["com.googlecode.iTerm2"]) == ["com.googlecode.iterm2"])
+        precondition(Preferences.canonical(["  com.apple.Terminal  "]) == ["com.apple.terminal"])
+        precondition(Preferences.canonical(["a.b", "A.B", "a.b"]) == ["a.b"])
+        precondition(Preferences.canonical(["", "   ", "\n"]).isEmpty)
+        precondition(Preferences.canonical(["z.app", "a.app"]) == ["z.app", "a.app"])
+        precondition(Preferences.canonical([String(repeating: "x", count: 257)]).isEmpty)
         print("PASS Fn and left Option toggle, chords, shift order, hold/timer, interruptions and ordered text")
     }
 }

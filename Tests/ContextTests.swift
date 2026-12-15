@@ -84,6 +84,25 @@ struct ContextTests {
         for role in ["AXButton", "AXSecureTextField", "AXStaticText"] {
             precondition(!ChatPaste.canUseResponder(bundle: "com.openai.codex", role: role, secure: false, hasWindow: true))
         }
+        // A host the user chose carries any role, including the read-only AXTextArea a
+        // terminal reports, but never overrides secure input or a missing window.
+        let chosen = ["com.googlecode.iterm2"]
+        for role: String? in [nil, "AXTextArea", "AXButton", "AXStaticText"] {
+            precondition(ChatPaste.canUseResponder(bundle: "com.googlecode.iterm2", role: role,
+                                                   secure: false, hasWindow: true, chosen: chosen))
+            precondition(!ChatPaste.canUseResponder(bundle: "com.googlecode.iterm2", role: role,
+                                                    secure: true, hasWindow: true, chosen: chosen))
+            precondition(!ChatPaste.canUseResponder(bundle: "com.googlecode.iterm2", role: role,
+                                                    secure: false, hasWindow: false, chosen: chosen))
+            // Choosing one host must not open any other.
+            precondition(!ChatPaste.canUseResponder(bundle: "com.apple.terminal", role: role,
+                                                    secure: false, hasWindow: true, chosen: chosen))
+        }
+        // An empty choice leaves the curated role gate exactly as it was.
+        precondition(!ChatPaste.canUseResponder(bundle: "com.googlecode.iterm2", role: "AXTextArea",
+                                                secure: false, hasWindow: true))
+        precondition(!ChatPaste.canUseResponder(bundle: "com.openai.codex", role: "AXTextArea",
+                                                secure: false, hasWindow: true))
         anchors()
         largeFields()
         chat()

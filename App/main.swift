@@ -239,7 +239,8 @@ final class FlowType: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
             take = current
             // OCR supplies terms only to the language model. Don't capture
             // anything while the user is dictating entirely locally.
-            context.begin(current.id, ocrLines: cloud && screenAllowed ? prefs.lines : 0)
+            context.begin(current.id, ocrLines: cloud && screenAllowed ? prefs.lines : 0,
+                          pasteApps: prefs.pasteApps)
         case .discard:
             if take?.phase == .pending { _ = cancel() }
         case .toggle(let translate), .hold(let translate):
@@ -451,7 +452,7 @@ final class FlowType: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowD
         let t = Utterance()
         t.phase = .pasting
         take = t
-        context.begin(t.id, ocrLines: 0)
+        context.begin(t.id, ocrLines: 0, pasteApps: prefs.pasteApps)
         context.collect(t.id) { [weak self] _ in self?.paste(t, last, fallback: false) }
     }
 

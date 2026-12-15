@@ -35,6 +35,7 @@ struct Preferences: Equatable {
     var model: String
     var base: String
     var vocabulary: [String]
+    var pasteApps: [String]
     var timeout: Int
 
     init() {
@@ -55,7 +56,15 @@ struct Preferences: Equatable {
         model = dict["model"] as? String ?? "deepseek-flash"
         base = dict["base_url"] as? String ?? "https://api.deepseek.com/v1"
         vocabulary = dict["vocabulary"] as? [String] ?? []
+        // Bundle identifiers compare case-insensitively on macOS; keep one canonical form.
+        pasteApps = Preferences.canonical(dict["paste_apps"] as? [String] ?? [])
         timeout = min(15000, max(100, dict["timeout_ms"] as? Int ?? 1800))
+    }
+
+    static func canonical(_ bundles: [String]) -> [String] {
+        var seen = Set<String>()
+        return bundles.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty && $0.count <= 256 && seen.insert($0).inserted }
     }
 
     var endpoint: String {
@@ -70,6 +79,7 @@ struct Preferences: Equatable {
                     "tail_seconds": tail, "silence_ms": silence,
                     "ocr_lines": lines, "mute": mute, "sound": sound, "sound_volume": soundVolume, "provider": provider,
                     "model": model, "base_url": endpoint, "vocabulary": vocabulary,
+                    "paste_apps": Preferences.canonical(pasteApps),
                     "timeout_ms": timeout]) { _, new in new }
         try Files.store(data, "config.json")
     }

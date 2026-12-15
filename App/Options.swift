@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum Preset: String, CaseIterable {
     case deepseek = "DeepSeek Flash"
@@ -175,7 +176,60 @@ struct OptionsView: View {
                 }
                 if prefs.triggerKey == "fn" { globeHint }
             }
+            block(L("粘贴目标", "Paste targets"), "arrow.right.doc.on.clipboard") {
+                row(L("允许直接粘贴的 app", "Apps allowed to receive a paste"),
+                    L("终端一类的 app 不提供可编辑的文本框，FlowType 默认只复制到剪贴板。常见聊天 app 已内置支持。",
+                      "Terminals and similar apps expose no editable text field, so FlowType only copies. Common chat apps are already supported.")) {
+                    Button(L("添加 app…", "Add App…")) { chooseApps() }
+                }
+                ForEach(prefs.pasteApps, id: \.self) { bundle in
+                    pasteAppRow(bundle)
+                }
+                if !prefs.pasteApps.isEmpty {
+                    Text(L("这些 app 会直接收到粘贴指令，但 FlowType 无法读回确认，因此不会记录编辑和学习结果。",
+                           "These apps receive the paste directly. FlowType cannot read back a confirmation, so edits there are not tracked or learned from."))
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
+    }
+
+    private func pasteAppRow(_ bundle: String) -> some View {
+        let name = Self.appName(bundle)
+        return HStack(spacing: 8) {
+            Text(name).font(.system(size: 13, weight: .medium))
+            Text(bundle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+            Button {
+                prefs.pasteApps.removeAll { $0 == bundle }
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help(L("移除", "Remove"))
+            .accessibilityLabel(L("移除 \(name)", "Remove \(name)"))
+        }.frame(minHeight: 24)
+    }
+
+    private static func appName(_ bundle: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return bundle }
+        return FileManager.default.displayName(atPath: url.path)
+    }
+
+    private func chooseApps() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.prompt = L("添加", "Add")
+        panel.message = L("选择可以直接接收粘贴的 app。", "Choose apps that may receive a paste directly.")
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        let added = panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier }
+        prefs.pasteApps = Preferences.canonical(prefs.pasteApps + added)
+        error = added.count == panel.urls.count ? ""
+            : L("有 app 读不到 bundle id，已跳过。", "Skipped an app with no readable bundle identifier.")
     }
 
     private var globeHint: some View {
