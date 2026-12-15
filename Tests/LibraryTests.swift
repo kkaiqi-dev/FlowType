@@ -108,8 +108,26 @@ struct LibraryTests {
         precondition(capped.medianMS == 199 && capped.count == 101)
         precondition(capped.audioMS == 0 && capped.charactersPerMinute == nil)
         execute("DELETE FROM history")
+        execute("""
+            INSERT INTO history (id,created,raw,output,mode,status,asr_ms,total_ms)
+            VALUES ('solo',\(time(0)),'x','x','dictate','ok',1,1);
+            """)
+        // A writer kept -shm alive above. The real library is checkpointed with no sidecars.
+        execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        sqlite3_close(writer)
+        writer = nil
+        for sidecar in ["-wal", "-shm"] {
+            try? files.removeItem(atPath: file.path + sidecar)
+            precondition(!files.fileExists(atPath: file.path + sidecar))
+        }
+        let detached = try records()
+        let detachedSummary = try store.summary(now: now)
+        precondition(detached.count == 1 && detachedSummary.count == 1)
+
+        precondition(sqlite3_open(file.path, &writer) == SQLITE_OK)
+        execute("DELETE FROM history")
         let cleared = try store.summary(now: now)
         precondition(cleared.count == 0 && cleared.currentStreak == 0 && cleared.medianMS == nil)
-        print("PASS read-only history, WAL, search, pagination, streaks, AX median and measured dictation rate")
+        print("PASS read-only history, WAL without a writer, search, pagination, streaks, AX median and measured dictation rate")
     }
 }

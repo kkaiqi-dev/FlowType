@@ -150,7 +150,8 @@ struct LibraryStore: Sendable {
     private func read<T>(empty: T, _ body: (OpaquePointer, String, String) throws -> T) throws -> T {
         guard FileManager.default.fileExists(atPath: url.path) else { return empty }
         var db: OpaquePointer?
-        let result = sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil)
+        // A WAL read creates -shm, which READONLY cannot. Never add CREATE.
+        let result = sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil)
         defer { sqlite3_close(db) }
         try check(result)
         guard let db else { return empty }
