@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 import library
 import storage as store
-from hub_widgets import CheckBox, button, column, combo, label, panel, row, scroller, trigger_name
+from hub_widgets import CheckBox, button, column, combo, gpu_idle_minutes, label, panel, row, scroller, trigger_name
 
 
 _PRESETS = {
@@ -50,7 +50,7 @@ class Settings(QWidget):
 
     def __init__(self, config, zh, tab="general"):
         super().__init__()
-        self.config = config
+        self.config = config | {"gpu_idle_minutes": gpu_idle_minutes(config)}
         self.zh = zh
         self.values = {}
         self.removed = set()
@@ -228,6 +228,15 @@ class Settings(QWidget):
     def speech(self, body):
         t = self.t
         box = panel(body, t("Dictation", "听写"))
+        self.gpu_idle = self.choice(box, "gpu_idle_minutes", t("GPU sleep", "显卡休眠"), {
+            0: t("Never", "从不"), 5: t("5 minutes", "5 分钟"),
+            10: t("10 minutes", "10 分钟"), 20: t("20 minutes", "20 分钟"),
+        })
+        sleep_hint = t("NVIDIA only. After the idle period, the model moves to system memory "
+                       "and wakes automatically on your next dictation.",
+                       "仅适用于 NVIDIA 显卡。空闲超时后，模型暂存到系统内存，下次听写自动唤醒。")
+        self.gpu_idle.setAccessibleDescription(sleep_hint)
+        box.addWidget(label(sleep_hint, "subtle", True))
         level = self.choice(box, "polish_level", t("Polishing level", "润色程度"),
                             {"raw": t("Verbatim", "原样"), "natural": t("Natural", "自然"),
                              "concise": t("Concise", "精简")})

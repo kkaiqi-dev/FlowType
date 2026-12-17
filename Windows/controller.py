@@ -17,7 +17,7 @@ from backend import ASR, Backend, Take, join
 from capture import Recorder, cue
 from hotkeys import Hotkeys, PowerEvents
 from hub import Hub
-from hub_widgets import ensure_visible, is_chinese, trigger_name
+from hub_widgets import ensure_visible, gpu_idle_minutes, is_chinese, trigger_name
 from hud import Pill, icon
 from target import Target, copy_text
 
@@ -74,6 +74,10 @@ class Controller(QObject):
         self.meter.timeout.connect(self.update_meter)
         self.timer = QTimer(self, interval=30000)
         self.timer.timeout.connect(self.refresh)
+        self.gpu_timer = QTimer(self, singleShot=True, timerType=Qt.PreciseTimer)
+        self.gpu_timer.timeout.connect(self.park_gpu)
+        self.gpu_state = None
+        self.gpu_minutes = 0
         self.power = None
         self.reload()
         self.warm()
@@ -104,6 +108,12 @@ class Controller(QObject):
         self.zh = is_chinese(self.cfg)
         self.keys.configure(self.cfg)
         self.tray.setToolTip("FlowType  ·  " + trigger_name(self.cfg, self.zh))
+        minutes = gpu_idle_minutes(self.cfg)
+        if self.gpu_minutes != minutes:
+            self.gpu_minutes = minutes
+            if not minutes and self.gpu_state in ("parking", "sleeping"):
+                self.warm()
+            self.schedule_gpu_sleep()
         self.then(self.backend.submit(self.backend.refresh()), self.health)
 
     def _installed(self, ok):
@@ -112,16 +122,50 @@ class Controller(QObject):
             self.note("Shortcut unavailable. Use the tray menu.", "快捷键不可用，请使用托盘菜单")
         self.sync()
 
+    def can_park_gpu(self):
+        return (self.gpu_minutes > 0 and not self.closed and self.ready and not self.warming
+                and self.gpu_state is None and not self.take and self.asr.device == "cuda")
+
+    def schedule_gpu_sleep(self):
+        self.gpu_timer.stop()
+        if self.can_park_gpu():
+            self.gpu_timer.start(self.gpu_minutes * 60_000)
+
+    def park_gpu(self):
+        if not self.can_park_gpu():
+            return
+        self.gpu_state = "parking"
+        self.then(self.recognition.submit(self.asr.park), self.parked)
+        self.sync()
+
+    def parked(self, future):
+        # A new take or disabling the timer may already have queued a wake
+        # behind this operation. Do not overwrite that newer state.
+        if self.gpu_state != "parking":
+            return
+        if not future.exception() and future.result():
+            self.gpu_state = "sleeping"
+        else:
+            self.gpu_state = None
+            self.ready = self.asr.device is not None
+            self.schedule_gpu_sleep()
+        self.sync()
+
     def warm(self):
-        if not self.warming:
+        if not self.closed and not self.warming:
+            self.gpu_timer.stop()
             self.warming = True
+            if self.gpu_state in ("parking", "sleeping"):
+                self.gpu_state = "waking"
             self.then(self.recognition.submit(self.asr.warm), self.warmed)
 
     def warmed(self, future):
         self.warming = False
+        self.gpu_state = None
         self.ready = not future.exception()
         if not self.ready and not self.take:
             self.note("Speech model unavailable. Run setup again.", "识别模型不可用，请重新运行安装脚本")
+        self.schedule_gpu_sleep()
         self.sync()
 
     def refresh(self):
@@ -148,13 +192,14 @@ class Controller(QObject):
         self.keys.recording = recording
         self.keys.active = self.phase not in ("idle", "pasting")
         self.tray.setIcon(self.icons[recording])
-        self.hub.set_status(self.ready, recording)
+        self.hub.set_status(self.ready, recording, gpu_state=self.gpu_state)
         if recording:
             self.meter.start()
         else:
             self.meter.stop()
         status = dict(pid=os.getpid(), hotkey=self.hooks, recording=recording,
                       asrDevice=self.asr.device, cudaFallback=self.asr.fallback, phase=self.phase,
+                      gpuIdleMinutes=self.gpu_minutes, gpuState=self.gpu_state,
                       audioActive=bool(self.recorder and self.recorder.active), service=self.ready,
                       lastDelivery=self.last_delivery, triggerKey=self.cfg["trigger_key"],
                       localTextReady=self.last_health.get("local_text_ready", False),
@@ -166,7 +211,7 @@ class Controller(QObject):
     def update_meter(self):
         if self.recorder and self.phase == "recording":
             self.pill.meter.meter(self.recorder.level)
-            self.hub.set_status(self.ready, True, self.recorder.level)
+            self.hub.set_status(self.ready, True, self.recorder.level, self.gpu_state)
 
     def preview(self, volume):
         if not self.take:
@@ -185,8 +230,13 @@ class Controller(QObject):
             elif event != "release" and not self.take:
                 self.start(event == "translate")
 
+    def prepare_recognition(self):
+        self.gpu_timer.stop()
+        if self.gpu_state or not self.ready:
+            self.warm()
+
     def start(self, translate=False):
-        if self.take:
+        if self.closed or self.take:
             return
         cfg = self.cfg.copy()
         cfg["chat_ocr"] = bool(cfg.get("chat_ocr") and store.key_for(cfg)
@@ -196,10 +246,13 @@ class Controller(QObject):
         take.target = self.capture_target(cfg)
         rec = self.recorder = Recorder(take)
         self.pill.starting(zh=self.zh)
-        self.sync()
         job = self.audio.submit(rec.run,
                                 lambda: self.dispatch.emit(lambda: self.started(take)),
                                 lambda wav: self.dispatch.emit(lambda: self.segment(take, wav)))
+        # Capture immediately, even while a transfer is in progress. Qt
+        # dispatches segments later, behind the wake on the serial ASR queue.
+        self.prepare_recognition()
+        self.sync()
         self.then(job, lambda f: self.recorded(take, f))
 
     def capture_target(self, cfg=None):
@@ -238,6 +291,7 @@ class Controller(QObject):
         self.take = self.recorder = None
         self.phase = "idle"
         self.pill.hide()
+        self.schedule_gpu_sleep()
         self.sync()
 
     def segment(self, take, wav):
@@ -385,7 +439,7 @@ class Controller(QObject):
         self.then(sample or self.input.submit(target.observe), done)
 
     def recover(self):
-        if self.take:
+        if self.closed or self.take:
             return
         saved = self.ram + Take.saved()
         for _ in saved:
@@ -402,6 +456,7 @@ class Controller(QObject):
         take.target = None
         take.cancelled.clear()
         take.stopped = time.monotonic()
+        self.prepare_recognition()
         take.results = [self.recognition.submit(self.asr.decode, wav, take.cancelled) for wav in take.wavs]
         self.take = take
         self.transcribe(take)
@@ -462,7 +517,13 @@ class Controller(QObject):
             return action
 
         item(t("Open FlowType", "打开 FlowType"), lambda: self.hub.reopen(home=True))
-        if self.ready and self.asr.device:
+        if self.gpu_state == "sleeping":
+            item(t("Speech model asleep · Dictate to wake", "语音模型已休眠 · 听写时自动唤醒"))
+        elif self.gpu_state == "parking":
+            item(t("Moving speech model to memory…", "语音模型正转入内存…"))
+        elif self.gpu_state == "waking":
+            item(t("Waking speech model…", "正在唤醒语音模型…"))
+        elif self.ready and self.asr.device:
             if self.asr.device == "cuda":
                 item(t("Speech recognition · NVIDIA CUDA", "语音识别 · NVIDIA CUDA"))
             elif self.asr.fallback:
@@ -528,6 +589,7 @@ class Controller(QObject):
         # events. Retire its target before shutting down the input executor.
         self.watch = None
         self.timer.stop()
+        self.gpu_timer.stop()
         self.tray_click.stop()
         self.keys.close()
         if self.power:

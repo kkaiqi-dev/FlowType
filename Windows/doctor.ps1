@@ -22,7 +22,10 @@ if (!(Get-Process -Id $status.pid -ErrorAction SilentlyContinue)) {
     Write-Host 'Files verified. App is not running.'
     exit 2
 }
-$status | Select-Object service, asrDevice, cudaFallback, hotkey, recording, audioActive, lastDelivery, localTextReady, cloudConfigured
+$status | Select-Object service, asrDevice, cudaFallback, gpuIdleMinutes, gpuState, hotkey, recording, audioActive, lastDelivery, localTextReady, cloudConfigured
+if ($status.gpuState -eq 'sleeping') {
+    Write-Host 'The speech model is in system memory. Starting dictation wakes it automatically.'
+}
 if ($status.cudaFallback) {
     Write-Host 'Using CPU fallback. Check the NVIDIA driver and free VRAM, then restart FlowType.'
 }

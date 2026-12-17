@@ -32,6 +32,11 @@ def trigger_name(config, zh):
     return "右 Ctrl" if zh else "Right Ctrl"
 
 
+def gpu_idle_minutes(config):
+    value = config.get("gpu_idle_minutes")
+    return value if type(value) is int and value in (5, 10, 20) else 0
+
+
 def label(text, style="", wrap=False):
     # All user content (including transcripts and vocabulary) is plain text.
     result = QLabel()

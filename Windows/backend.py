@@ -5,11 +5,18 @@ import re
 import shutil
 import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import storage as store
+
+
+# A WAV always has a 44-byte header. Short frames on this private channel
+# are commands, acknowledged as bytes rather than transcript strings.
+_PARK = b"park"
+_RESUME = b"resume"
 
 
 def _recognize(pipe, device, interrupt):
@@ -24,34 +31,45 @@ def _recognize(pipe, device, interrupt):
         server.model = model
         pipe.send(device)
         while True:
-            wav = pipe.recv_bytes(128 * 1024 * 1024)
-            if not wav:
+            frame = pipe.recv_bytes(128 * 1024 * 1024)
+            if not frame:
                 break
-            pipe.send(server.decode(wav))
+            if device == "cuda" and frame == _PARK:
+                model.park()
+                pipe.send(_PARK)
+            elif device == "cuda" and frame == _RESUME:
+                model.resume()
+                pipe.send(_RESUME)
+            else:
+                pipe.send(server.decode(frame))
     except (EOFError, BrokenPipeError):
         pass
     except Exception:
         # Never pass a native error containing model input to the UI or logs.
-        pipe.send(None)
+        with suppress(OSError):
+            pipe.send(None)
     finally:
         pipe.close()
 
 
 class ASR:
-    """Only the serial audio executor calls this class, including shutdown."""
+    """The recognition executor serializes device transitions and decoding."""
     def __init__(self):
         self.process = None
         self.pipe = None
         self.closing = threading.Event()
         self.device = None
+        self.sleeping = False
         self.cuda_enabled = (store.ROOT / "cuda.enabled").is_file()
         self.fallback = False
         self.interrupt = None
 
     def stop(self):
+        self.sleeping = False
         self.device = None
         if self.pipe:
-            self.pipe.close()
+            with suppress(OSError):
+                self.pipe.close()
             self.pipe = None
         if self.process:
             self.process.join(.25)
@@ -60,6 +78,7 @@ class ASR:
                 self.process.join()
             self.process.close()
             self.process = None
+        self.interrupt = None
 
     def _reply(self, timeout, cancelled=None):
         deadline = time.monotonic() + timeout
@@ -78,12 +97,56 @@ class ASR:
                 break
         raise RuntimeError("ASR unavailable")
 
+    def _gpu_command(self, command):
+        # A cancelled decode may leave the generation interrupt set. Resume
+        # can run model warmup, so clear it before the worker gets the command.
+        if self.interrupt is not None:
+            self.interrupt.value = 0
+        self.pipe.send_bytes(command)
+        reply = self._reply(30 if command == _PARK else 120)
+        if reply != command or self.closing.is_set() or not self.process.is_alive():
+            raise RuntimeError("GPU transition failed")
+
+    def park(self):
+        """Return True only for a live CUDA worker that acknowledged parking."""
+        if self.closing.is_set() or self.device != "cuda":
+            return False
+        if not self.process or not self.process.is_alive():
+            self.stop()
+            return False
+        if not self.sleeping:
+            try:
+                self._gpu_command(_PARK)
+            except Exception:
+                # Never retain a half-moved model. Retry CUDA on the next
+                # dictation rather than loading another model while idle.
+                self.stop()
+                return False
+            self.sleeping = True
+        return True
+
     def warm(self):
+        if self.closing.is_set():
+            raise RuntimeError("ASR closing")
         if self.process and self.process.is_alive():
-            return
+            if not self.sleeping:
+                return
+            try:
+                self._gpu_command(_RESUME)
+            except Exception:
+                # A failed restore (e.g. unavailable VRAM) takes the same
+                # session-long CPU fallback as an unexpected CUDA exit.
+                if self.closing.is_set():
+                    self.stop()
+                    raise
+            else:
+                self.sleeping = False
+                return
         if self.device == "cuda":
-            self.fallback = True  # unexpected native exit between requests
+            self.fallback = True
         self.stop()
+        if self.closing.is_set():
+            raise RuntimeError("ASR closing")
         if self.cuda_enabled and not self.fallback:
             try:
                 self._start("cuda")
@@ -124,13 +187,18 @@ class ASR:
                     self.interrupt.value = 0
                 self.pipe.send_bytes(wav)
                 text = self._reply(min(600, 30 + len(wav) / 8000), cancelled)
-                if cancelled.is_set():
+                if self.closing.is_set() or cancelled.is_set():
                     return "", 0
+                if not isinstance(text, str):
+                    raise RuntimeError("Unexpected ASR response")
                 return text, elapsed(start)
             except Exception:
-                if self.device == "cuda":
-                    self.fallback = True
+                failed_gpu = self.device == "cuda"
                 self.stop()
+                if self.closing.is_set() or cancelled.is_set():
+                    return "", 0
+                if failed_gpu:
+                    self.fallback = True
                 if attempt:
                     raise
 

@@ -1,7 +1,9 @@
 """Optional, offline Qwen3-ASR on NVIDIA GPUs. Imported in the ASR process only."""
 import argparse
+import gc
 import os
 import sys
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,6 +37,11 @@ def verify(download=False):
     return root
 
 
+def _require_cuda(torch):
+    if not torch.cuda.is_available() or torch.cuda.mem_get_info()[0] < 4608 * 1024**2:
+        raise RuntimeError("CUDA unavailable or insufficient free video memory")
+
+
 class GreedyGraph:
     """Replay the fixed single-token decoder. Audio prefill stays variable length."""
     # 60 s × 13 audio tokens, bounded hints, template and up to 1128 generated
@@ -42,7 +49,7 @@ class GreedyGraph:
     LONG = 2304
     SHORT = 512
 
-    def __init__(self, model, capacity=LONG):
+    def __init__(self, model, capacity=LONG, *, stream=None):
         import torch
         from transformers import StaticCache
 
@@ -61,7 +68,8 @@ class GreedyGraph:
             mask = (self.positions <= self.cache.get_seq_length()).view(1, 1, 1, -1)
             self.token.copy_(self.next_token(input_ids=self.token, attention_mask=mask))
 
-        stream = torch.cuda.Stream()
+        if stream is None:
+            stream = torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
             for _ in range(3):
@@ -96,6 +104,57 @@ class Recognizer:
         self.interrupt = interrupt
         self.graph = None
         self.short_graph = None
+        self._capture_stream = None
+        self._parked = False
+
+    def _warm_graphs(self):
+        import torch
+        # Captures are serial. Reuse one stream for both shapes and all wake
+        # cycles so cuBLAS does not retain workspaces for new streams each time.
+        if self._capture_stream is None:
+            self._capture_stream = torch.cuda.Stream()
+        silence = np.zeros(RATE, dtype=np.float32)
+        with torch.inference_mode():
+            self.graph = GreedyGraph(self.model, stream=self._capture_stream)
+        self.generate(silence, max_tokens=8)
+        # Always warm the full graph first. A short cache is optional.
+        if torch.cuda.mem_get_info()[0] >= 1024**3:
+            try:
+                with torch.inference_mode():
+                    self.short_graph = GreedyGraph(self.model, GreedyGraph.SHORT, stream=self._capture_stream)
+                self.generate(silence, max_tokens=8)
+            except torch.cuda.OutOfMemoryError:
+                self.short_graph = None
+
+    def park(self):
+        """Release GPU weights and decoder caches between serial requests."""
+        if self._parked:
+            return
+        import torch
+        torch.cuda.synchronize()
+        # Replays reference the old weights by address. Drop both graphs and
+        # their static KV tensors before moving any of the weights.
+        self.short_graph = self.graph = None
+        self.model.to("cpu")
+        self._parked = True
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    def resume(self):
+        """Move the same model back to CUDA and capture fresh decoder graphs."""
+        if not self._parked:
+            return
+        import torch
+        _require_cuda(torch)
+        self._parked = False
+        try:
+            self.model.to("cuda").eval()
+            self._warm_graphs()
+        except Exception:
+            # Preserve the original failure for the worker's CPU fallback.
+            with suppress(Exception):
+                self.park()
+            raise
 
     def graph_for(self, length, limit):
         # Size for the entire prompt (including hotwords) and worst-case
@@ -106,6 +165,8 @@ class Recognizer:
         return None
 
     def generate(self, samples, *, hotwords=None, chunk_duration=60, max_tokens=256, verbose=False):
+        if self._parked:
+            raise RuntimeError("Resume the CUDA recognizer before decoding")
         import torch
         parts = []
         hints = _hotwords(hotwords)
@@ -138,8 +199,7 @@ def load(cancel=None):
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     import torch
 
-    if not torch.cuda.is_available() or torch.cuda.mem_get_info()[0] < 4608 * 1024**2:
-        raise RuntimeError("CUDA unavailable or insufficient free video memory")
+    _require_cuda(torch)
     from transformers import AutoProcessor, Qwen3ASRForConditionalGeneration
 
     torch.set_num_threads(2)
@@ -154,18 +214,7 @@ def load(cancel=None):
         return bool(cancel.value)
 
     recognizer = Recognizer(processor, model, interrupt if cancel is not None else None)
-    with torch.inference_mode():
-        recognizer.graph = GreedyGraph(model)
-    recognizer.generate(np.zeros(RATE, dtype=np.float32), max_tokens=8)
-    # Keep the original CUDA path on low-memory devices. Each graph owns
-    # its static KV cache and token buffer, but shares the same model weights.
-    if torch.cuda.mem_get_info()[0] >= 1024**3:
-        try:
-            with torch.inference_mode():
-                recognizer.short_graph = GreedyGraph(model, GreedyGraph.SHORT)
-            recognizer.generate(np.zeros(RATE, dtype=np.float32), max_tokens=8)
-        except torch.cuda.OutOfMemoryError:
-            recognizer.short_graph = None
+    recognizer._warm_graphs()
     return recognizer
 
 

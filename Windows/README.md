@@ -31,7 +31,11 @@ This policy applies only to the installer process. If Windows blocks an unsigned
 
 Quit FlowType from the tray and run `Windows\Install.cmd -Cuda` from the repository root. Setup downloads the [Qwen3-ASR-1.7B weights](https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf) (4.1 GB) and PyTorch for CUDA 12.8 (2.8 GB download). Allow additional space for unpacking. Use a compatible x64 NVIDIA driver. Setup leaves drivers unchanged. Updates remember this choice.
 
-The private speech process checks for at least 4.5 GiB of free GPU memory at startup and keeps the model resident. Check the tray menu for **NVIDIA CUDA**. If loading or inference fails, the process restarts on CPU and retries the affected segment. Restart FlowType to try the GPU again. The optional local text model still runs on CPU.
+The private speech process checks for at least 4.5 GiB of free GPU memory at startup and keeps the model resident by default. Check the tray menu for **NVIDIA CUDA**. If loading or inference fails, the process restarts on CPU and retries the affected segment. Restart FlowType to try the GPU again. The optional local text model still runs on CPU.
+
+Under **Settings → Speech & polish → Dictation → GPU sleep**, choose **Never** (default), **5 minutes**, **10 minutes** or **20 minutes**, then save. This setting applies only to NVIDIA GPU recognition. After the selected idle period, FlowType moves the speech model to system memory, freeing most of the GPU memory it used. The model stays awake during recording and recognition.
+
+The next recording starts immediately while the model wakes in the background. Switching back to **Never** and saving wakes the model immediately, even before you record.
 
 With at least 1 GiB of GPU memory still free after warmup, FlowType tries to capture a second CUDA graph with a smaller decoder cache for short phrases. Both graphs share weights. Longer segments use the original path whenever the audio prompt, hotwords and full output budget do not fit the smaller cache.
 

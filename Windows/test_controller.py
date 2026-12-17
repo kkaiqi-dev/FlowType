@@ -248,6 +248,99 @@ class Lifecycle(unittest.TestCase):
         samples = np.full((16 * ms, 1), level, dtype="float32")
         self.stream(samples, len(samples), None, Mock(input_overflow=False))
 
+    def idle_gpu(self):
+        c = self.controller
+        c.asr.device = "cuda"
+        c.asr.park = Mock(return_value=True)
+        c.asr.warm.reset_mock()
+        c.setting("gpu_idle_minutes", 5)
+        self.assertTrue(c.gpu_timer.isActive())
+        self.assertEqual(c.gpu_timer.interval(), 300_000)
+        c.gpu_timer.start(1)
+        return c
+
+    def test_idle_only_on_cuda_and_between_dictations(self):
+        c = self.controller
+        c.asr.device = "cpu"
+        c.asr.park = Mock()
+        c.setting("gpu_idle_minutes", 5)
+        self.assertFalse(c.gpu_timer.isActive())
+        c.asr.device = "cuda"
+        for value in (0, 7, "10"):
+            c.setting("gpu_idle_minutes", value)
+            c.park_gpu()
+            self.assertFalse(c.gpu_timer.isActive())
+        c.setting("gpu_idle_minutes", 10)
+        self.assertEqual(c.gpu_timer.interval(), 600_000)
+        self.start_stream()
+        self.assertFalse(c.gpu_timer.isActive())
+        c.setting("gpu_idle_minutes", 20)
+        c.park_gpu()
+        c.asr.park.assert_not_called()
+        self.assertFalse(c.gpu_timer.isActive())
+        c.cancel()
+        self.assertTrue(c.gpu_timer.isActive())
+        self.assertEqual(c.gpu_timer.interval(), 1_200_000)
+        c.close()
+        self.assertFalse(c.gpu_timer.isActive())
+
+    def test_menu_and_health_leave_model_asleep_until_disabled(self):
+        c = self.idle_gpu()
+        self.wait(lambda: c.gpu_state == "sleeping")
+        c.populate()
+        c.last_health = {}
+        c.refresh()
+        self.wait(lambda: c.last_health)
+        self.assertEqual(c.hub.gpu_state, "sleeping")
+        self.assertEqual(store.read("status.json")["gpuState"], "sleeping")
+        c.asr.warm.assert_not_called()
+        c.setting("gpu_idle_minutes", 0)
+        self.wait(lambda: not c.warming)
+        self.assertIsNone(c.gpu_state)
+        c.asr.warm.assert_called_once()
+        self.assertFalse(c.gpu_timer.isActive())
+
+    def test_short_recording_during_park_waits_for_wake_without_losing_audio(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        c = self.idle_gpu()
+        c.asr.park.side_effect = lambda: gate.wait(5)
+        self.wait(lambda: c.gpu_state == "parking")
+        self.start_stream()
+        self.assertEqual(c.gpu_state, "waking")
+        self.feed(400)
+        c.stop()
+        self.wait(lambda: c.phase == "recognizing")
+        c.park_gpu()
+        c.asr.park.assert_called_once()
+        c.asr.warm.assert_not_called()
+        self.decode.assert_not_called()
+        gate.set()
+        self.wait(lambda: c.phase == "idle")
+        c.asr.warm.assert_called_once()
+        self.assertIsNone(c.gpu_state)
+        self.assertEqual(self.history()[0]["audio_ms"], 400)
+        self.target.paste.assert_called_once()
+        self.assertTrue(c.gpu_timer.isActive())
+        self.assertEqual(c.gpu_timer.interval(), 300_000)
+
+    def test_cancelling_during_wake_rearms_timer_only_after_wake(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        c = self.idle_gpu()
+        self.wait(lambda: c.gpu_state == "sleeping")
+        c.asr.warm.side_effect = lambda: gate.wait(5)
+        self.start_stream()
+        self.feed(400)
+        c.cancel()
+        self.assertEqual(c.gpu_state, "waking")
+        self.assertFalse(c.gpu_timer.isActive())
+        gate.set()
+        self.wait(c.gpu_timer.isActive)
+        self.assertIsNone(c.gpu_state)
+        self.assertFalse(self.history())
+        self.target.paste.assert_not_called()
+
     def check_one_finish(self, device):
         # The first short pause used to split a sentence. Only the longer
         # pause after 5.5 seconds should send a segment to the resident model.

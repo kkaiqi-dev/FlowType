@@ -10,6 +10,163 @@ import backend
 import cuda_asr
 
 
+class Parking(unittest.TestCase):
+    """The real worker loop with a fake model, pipe and process."""
+    def setUp(self):
+        self.enterContext(patch("backend.multiprocessing.get_context", side_effect=AssertionError))
+        with patch("backend.Path.is_file", return_value=False):
+            self.asr = backend.ASR()
+        self.asr.cuda_enabled = True
+        self.wav = b"w" * 100
+
+    def start(self, device):
+        self.asr.device = device
+        self.asr.process = Mock()
+        self.asr.process.is_alive.return_value = True
+        self.asr.interrupt = SimpleNamespace(value=0) if device == "cuda" else None
+        self.asr.pipe = Mock()
+        self.asr.pipe.recv.return_value = "hello"
+        return self.asr.pipe
+
+    def test_worker_acknowledges_commands_separately_from_speech(self):
+        pipe = Mock()
+        pipe.recv_bytes.side_effect = [backend._PARK, backend._RESUME, self.wav, b""]
+        server = Mock()
+        server.decode.return_value = "park"
+        with patch.dict(sys.modules, server=server), patch.object(cuda_asr, "load") as load:
+            backend._recognize(pipe, "cuda", None)
+        self.assertEqual(load.return_value.method_calls, [call.park(), call.resume()])
+        self.assertEqual(pipe.send.call_args_list,
+                         [call("cuda"), call(backend._PARK), call(backend._RESUME), call("park")])
+        server.decode.assert_called_once_with(self.wav)
+        pipe.close.assert_called_once()
+
+    def test_worker_exception_is_not_reported_as_success_or_leaked(self):
+        pipe = Mock()
+        pipe.recv_bytes.side_effect = [backend._PARK, b""]
+        with patch.dict(sys.modules, server=Mock()), patch.object(cuda_asr, "load") as load:
+            load.return_value.park.side_effect = RuntimeError("private input")
+            backend._recognize(pipe, "cuda", None)
+        self.assertEqual(pipe.send.call_args_list, [call("cuda"), call(None)])
+        pipe.close.assert_called_once()
+
+    def test_park_and_warm_are_idempotent_and_keep_the_same_worker(self):
+        self.assertFalse(self.asr.sleeping)
+        self.assertFalse(self.asr.park())
+        pipe = self.start("cuda")
+        pipe.recv.side_effect = [backend._PARK, backend._RESUME]
+        self.assertTrue(self.asr.park())
+        self.assertTrue(self.asr.park())
+        self.assertTrue(self.asr.sleeping)
+        self.assertEqual(self.asr.device, "cuda")
+        self.asr.interrupt.value = 1
+        pipe.send_bytes.side_effect = lambda _: self.assertEqual(self.asr.interrupt.value, 0)
+        self.asr.warm()
+        self.asr.warm()
+        self.assertFalse(self.asr.sleeping)
+        self.assertFalse(self.asr.fallback)
+        self.assertEqual(pipe.send_bytes.call_args_list, [call(backend._PARK), call(backend._RESUME)])
+        pipe.close.assert_not_called()
+
+    def test_park_failure_releases_worker_and_cuda_can_restart_on_demand(self):
+        for reply in (None, "park", EOFError(), TimeoutError()):
+            with self.subTest(reply=reply):
+                pipe = self.start("cuda")
+                process = self.asr.process
+                pipe.recv.side_effect = [reply]
+                with patch.object(self.asr, "_start") as start:
+                    self.assertFalse(self.asr.park())
+                    self.assertFalse(self.asr.sleeping)
+                    self.assertFalse(self.asr.fallback)
+                    self.assertIsNone(self.asr.device)
+                    self.assertIsNone(self.asr.process)
+                    pipe.close.assert_called_once()
+                    process.close.assert_called_once()
+                    start.assert_not_called()
+                    self.asr.warm()
+                    start.assert_called_once_with("cuda")
+
+    def test_decode_resumes_if_needed_and_skips_empty_or_cancelled_audio(self):
+        pipe = self.start("cuda")
+        pipe.recv.side_effect = [backend._PARK, backend._RESUME, "hello"]
+        self.assertTrue(self.asr.park())
+        cancelled = threading.Event()
+        self.assertEqual(self.asr.decode(b"x" * 44, cancelled), ("", 0))
+        cancelled.set()
+        self.assertEqual(self.asr.decode(self.wav, cancelled), ("", 0))
+        self.assertTrue(self.asr.sleeping)
+        self.assertEqual(self.asr.decode(self.wav, threading.Event())[0], "hello")
+        self.assertEqual(pipe.send_bytes.call_args_list,
+                         [call(backend._PARK), call(backend._RESUME), call(self.wav)])
+
+    def test_cancel_during_resume_drains_ack_without_sending_abandoned_audio(self):
+        pipe = self.start("cuda")
+        pipe.recv.side_effect = [backend._PARK, backend._RESUME, "next"]
+        self.assertTrue(self.asr.park())
+        cancelled = threading.Event()
+        pipe.send_bytes.side_effect = lambda _: cancelled.set()
+        self.assertEqual(self.asr.decode(self.wav, cancelled), ("", 0))
+        self.assertFalse(self.asr.sleeping)
+        self.assertFalse(self.asr.fallback)
+        self.assertEqual(self.asr.decode(b"x" * 100, threading.Event())[0], "next")
+        self.assertEqual(pipe.send_bytes.call_args_list,
+                         [call(backend._PARK), call(backend._RESUME), call(b"x" * 100)])
+
+    def test_failed_resume_switches_to_cpu_once_and_decodes_same_wav(self):
+        pipe = self.start("cuda")
+        pipe.recv.side_effect = [backend._PARK, None]
+        self.assertTrue(self.asr.park())
+        with patch.object(self.asr, "_start", side_effect=self.start) as start:
+            self.assertEqual(self.asr.decode(self.wav, threading.Event())[0], "hello")
+            self.assertFalse(self.asr.sleeping)
+            self.assertEqual(self.asr.device, "cpu")
+            self.assertTrue(self.asr.fallback)
+            self.assertFalse(self.asr.park())
+            self.asr.warm()
+            start.assert_called_once_with("cpu")
+        self.asr.pipe.send_bytes.assert_called_once_with(self.wav)
+        pipe.close.assert_called_once()
+
+    def test_shutdown_during_resume_cannot_create_another_worker(self):
+        pipe = self.start("cuda")
+        pipe.recv.return_value = backend._PARK
+        self.assertTrue(self.asr.park())
+        pipe.send_bytes.side_effect = lambda _: self.asr.closing.set()
+        with patch.object(self.asr, "_start") as start:
+            self.assertEqual(self.asr.decode(self.wav, threading.Event()), ("", 0))
+            self.assertFalse(self.asr.park())
+            self.assertFalse(self.asr.fallback)
+            self.assertFalse(self.asr.sleeping)
+            self.assertIsNone(self.asr.device)
+            start.assert_not_called()
+        pipe.close.assert_called_once()
+
+    def test_dead_parked_worker_falls_back_without_sending_resume(self):
+        pipe = self.start("cuda")
+        pipe.recv.return_value = backend._PARK
+        self.assertTrue(self.asr.park())
+        self.asr.process.is_alive.return_value = False
+        with patch.object(self.asr, "_start", side_effect=self.start) as start:
+            self.asr.warm()
+            self.asr.warm()
+            start.assert_called_once_with("cpu")
+        pipe.send_bytes.assert_called_once_with(backend._PARK)
+        self.assertFalse(self.asr.sleeping)
+        self.assertTrue(self.asr.fallback)
+
+    def test_cancel_with_broken_pipe_does_not_retry_or_disable_cuda(self):
+        pipe = self.start("cuda")
+        cancelled = threading.Event()
+        pipe.send_bytes.side_effect = lambda _: cancelled.set()
+        pipe.recv.side_effect = EOFError()
+        with patch.object(self.asr, "_start") as start:
+            self.assertEqual(self.asr.decode(self.wav, cancelled), ("", 0))
+            start.assert_not_called()
+        pipe.close.assert_called_once()
+        self.assertFalse(self.asr.fallback)
+        self.assertIsNone(self.asr.device)
+
+
 class Acceleration(unittest.TestCase):
     def setUp(self):
         with patch("backend.Path.is_file", return_value=False):

@@ -97,6 +97,33 @@ class HubTests(TestCase):
         store.setup()
         store.write("config.json", store.settings() | {"language": "en"})
 
+    def test_gpu_sleep_minutes_save_and_reopen_in_both_languages(self):
+        config = store.settings()
+        config.pop("gpu_idle_minutes", None)
+        editor = Settings(config, False, "speech")
+        self.assertEqual(editor.gpu_idle.currentText(), "Never")
+        self.assertEqual(editor.gpu_idle.accessibleName(), "GPU sleep")
+        self.assertIn("NVIDIA", editor.gpu_idle.accessibleDescription())
+        self.assertEqual([editor.gpu_idle.itemData(i) for i in range(editor.gpu_idle.count())], [0, 5, 10, 20])
+        for minutes in (5, 10, 20, 0):
+            with self.subTest(minutes=minutes):
+                editor.gpu_idle.setCurrentIndex(editor.gpu_idle.findData(minutes))
+                editor.save()
+                value = store.read("config.json")["gpu_idle_minutes"]
+                self.assertIs(type(value), int)
+                self.assertEqual(value, minutes)
+                editor = Settings(store.settings(), True, "speech")
+                self.assertEqual(editor.gpu_idle.accessibleName(), "显卡休眠")
+                self.assertEqual(editor.gpu_idle.currentText(), f"{minutes} 分钟" if minutes else "从不")
+
+    def test_invalid_gpu_sleep_falls_back_to_never(self):
+        for value in (None, True, -1, 15, "5", 10.0, [20]):
+            with self.subTest(value=value):
+                editor = Settings(store.settings() | {"gpu_idle_minutes": value}, False, "speech")
+                self.assertEqual(editor.gpu_idle.currentText(), "Never")
+                editor.save()
+                self.assertEqual(store.read("config.json")["gpu_idle_minutes"], 0)
+
     def test_provider_keys_never_follow_endpoint(self):
         store.write("keys.json", {store.settings()["base_url"]: "synthetic"})
         editor = Settings(store.settings(), False)

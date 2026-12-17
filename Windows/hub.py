@@ -158,6 +158,7 @@ class Hub(QMainWindow):
         self.resize(1080, 755)
         self.page = "home"
         self.ready = self.recording = False
+        self.gpu_state = None
         self.editor = None
         self.generation = 0
         self.pool = QThreadPool(self)
@@ -190,15 +191,22 @@ class Hub(QMainWindow):
             self.takeCentralWidget().deleteLater()
         event.ignore()
 
-    def set_status(self, ready, recording, level=0.0):
+    def set_status(self, ready, recording, level=0.0, gpu_state=None):
         self.ready = ready
         self.recording = recording
+        self.gpu_state = gpu_state
         if not self.centralWidget():
             return
         if self.editor:
             self.editor.set_meter(recording, level)
         if recording:
             state = self.t("Recording", "录音中")
+        elif gpu_state == "sleeping":
+            state = self.t("Model asleep", "语音模型已休眠")
+        elif gpu_state == "parking":
+            state = self.t("Freeing GPU memory", "正在释放显存")
+        elif gpu_state == "waking":
+            state = self.t("Waking model…", "正在唤醒模型…")
         elif not ready:
             state = self.t("Waiting for service", "等待识别服务")
         else:
@@ -292,7 +300,7 @@ class Hub(QMainWindow):
             self.load(library.summary, self.overview)
         else:
             self.collection()
-        self.set_status(self.ready, self.recording)
+        self.set_status(self.ready, self.recording, gpu_state=self.gpu_state)
         self.present()
 
     def saved(self):
