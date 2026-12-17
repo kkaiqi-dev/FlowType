@@ -9,6 +9,10 @@ $python = "$root\venv\Scripts\python.exe"
 if ($LASTEXITCODE) { throw 'Dependency check failed. Run install.ps1.' }
 & $python -X utf8 "$root\app\Windows\recognizer.py" --verify
 if ($LASTEXITCODE) { throw 'Model verification failed. Run install.ps1.' }
+if (Test-Path -LiteralPath "$root\cuda.enabled" -PathType Leaf) {
+    & $python -X utf8 "$root\app\Windows\cuda_asr.py"
+    if ($LASTEXITCODE) { throw 'GPU model verification failed. Run install.ps1 -Cuda.' }
+}
 if (!(Test-Path -LiteralPath "$root\status.json")) {
     Write-Host 'Files verified. Launch FlowType to check the running app.'
     exit 2
@@ -18,7 +22,10 @@ if (!(Get-Process -Id $status.pid -ErrorAction SilentlyContinue)) {
     Write-Host 'Files verified. App is not running.'
     exit 2
 }
-$status | Select-Object service, hotkey, recording, audioActive, lastDelivery, localTextReady, cloudConfigured
+$status | Select-Object service, asrDevice, cudaFallback, hotkey, recording, audioActive, lastDelivery, localTextReady, cloudConfigured
+if ($status.cudaFallback) {
+    Write-Host 'Using CPU fallback. Check the NVIDIA driver and free VRAM, then restart FlowType.'
+}
 if (!$status.service -or !$status.hotkey) {
     Write-Host 'Model or shortcut not ready. Allow startup to finish and try again.'
     exit 2

@@ -12,13 +12,17 @@ from uuid import UUID, uuid4
 import storage as store
 
 
-def _recognize(pipe):
-    import recognizer
-    import server
-
+def _recognize(pipe, device, interrupt):
     try:
-        server.model = recognizer.load()
-        pipe.send(True)
+        if device == "cuda":
+            import cuda_asr
+            model = cuda_asr.load(interrupt)
+        else:
+            import recognizer
+            model = recognizer.load()
+        import server
+        server.model = model
+        pipe.send(device)
         while True:
             wav = pipe.recv_bytes(128 * 1024 * 1024)
             if not wav:
@@ -39,8 +43,13 @@ class ASR:
         self.process = None
         self.pipe = None
         self.closing = threading.Event()
+        self.device = None
+        self.cuda_enabled = (store.ROOT / "cuda.enabled").is_file()
+        self.fallback = False
+        self.interrupt = None
 
     def stop(self):
+        self.device = None
         if self.pipe:
             self.pipe.close()
             self.pipe = None
@@ -56,8 +65,13 @@ class ASR:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline and not self.closing.is_set():
             if cancelled and cancelled.is_set():
-                break
-            if self.pipe.poll(.1):
+                if self.device != "cuda":
+                    break
+                # Stop at the next generated token, then drain the reply so
+                # the resident model can immediately handle the final audio.
+                self.interrupt.value = 1
+                deadline = min(deadline, time.monotonic() + 2)
+            if self.pipe.poll(.015 if self.device == "cuda" else .1):
                 result = self.pipe.recv()
                 if result is not None:
                     return result
@@ -67,32 +81,57 @@ class ASR:
     def warm(self):
         if self.process and self.process.is_alive():
             return
+        if self.device == "cuda":
+            self.fallback = True  # unexpected native exit between requests
         self.stop()
+        if self.cuda_enabled and not self.fallback:
+            try:
+                self._start("cuda")
+                return
+            except Exception:
+                if self.closing.is_set():
+                    raise
+                self.fallback = True
+        self._start("cpu")
+
+    def _start(self, device):
         ctx = multiprocessing.get_context("spawn")
+        self.interrupt = ctx.RawValue("b", 0) if device == "cuda" else None
         self.pipe, child = ctx.Pipe()
-        process = ctx.Process(target=_recognize, args=(child,), daemon=True)
+        process = ctx.Process(target=_recognize, args=(child, device, self.interrupt), daemon=True)
         try:
             process.start()
             self.process = process
             child.close()
-            self._reply(120)
+            self.device = self._reply(120)
         except Exception:
             self.stop()
             raise
+        finally:
+            if not child.closed:
+                child.close()
 
-    def decode(self, wav, cancelled):
+    def decode(self, wav, cancelled, *, draft=False):
         start = time.monotonic()
         for attempt in range(2):
             if self.closing.is_set() or cancelled.is_set() or len(wav) <= 44:
+                return "", 0
+            if draft and (attempt or self.device != "cuda" or not self.process.is_alive()):
                 return "", 0
             try:
                 self.warm()
                 if self.closing.is_set() or cancelled.is_set():
                     return "", 0
+                if self.interrupt is not None:
+                    self.interrupt.value = 0
                 self.pipe.send_bytes(wav)
                 text = self._reply(min(600, 30 + len(wav) / 8000), cancelled)
+                if cancelled.is_set():
+                    return "", 0
                 return text, elapsed(start)
             except Exception:
+                if self.device == "cuda":
+                    self.fallback = True
                 self.stop()
                 if attempt:
                     raise

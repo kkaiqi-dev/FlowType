@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md) · [FlowType 1.3 features](../README.md)
 
-The x64 preview runs in the notification area on Windows 10 and 11. It uses the same local cleanup, rewrite validation, vocabulary, SQLite history and weekly learning code as the Mac app. Speech recognition runs on the CPU. No API key, GPU or separate server is needed for dictation.
+The x64 preview runs in the notification area on Windows 10 and 11. It uses the same local cleanup, rewrite validation, vocabulary, SQLite history and weekly learning code as the Mac app. Dictation runs locally on CPU by default, with optional NVIDIA acceleration. No API key or separate server is needed.
 
 ## Install
 
@@ -21,9 +21,17 @@ This policy applies only to the installer process. If Windows blocks an unsigned
 | Optional switch | Effect |
 | --- | --- |
 | -Login | Also create a Startup shortcut for background launch at sign-in |
+| -Cuda | Install the NVIDIA speech backend alongside the CPU fallback |
+| -Cpu | Return to CPU-only inference, retaining the downloaded GPU weights |
 | -LocalText | Add the optional offline Qwen3 text worker and about 1.84 GB of weights |
 | -NoStart | Install without launching |
 | -NoShortcuts | Skip shortcut creation, including Startup |
+
+### NVIDIA acceleration
+
+Quit FlowType from the tray and run `Windows\Install.cmd -Cuda` from the repository root. Setup downloads the [Qwen3-ASR-1.7B weights](https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf) (4.1 GB) and PyTorch for CUDA 12.8 (2.8 GB download). Allow additional space for unpacking. Use a compatible x64 NVIDIA driver. Setup leaves drivers unchanged. Updates remember this choice.
+
+The private speech process checks for at least 4.5 GiB of free GPU memory at startup and keeps the model resident. Check the tray menu for **NVIDIA CUDA**. If loading or inference fails, the process restarts on CPU and retries the affected segment. Restart FlowType to try the GPU again. The optional local text model still runs on CPU.
 
 ## Use
 
@@ -40,7 +48,8 @@ This policy applies only to the installer process. If Windows blocks an unsigned
 In tap mode a press longer than 600 ms is ignored when starting. Key combinations, clicks and scrolling cancel a pending tap. Sleep and session lock cancel recording. Pick F8 if a keyboard layout intercepts Ctrl + Shift. The tray menu also starts and stops dictation, copies recent results, retries saved recordings and switches UI language. The waveform stays above the editor without taking focus.
 
 - **Audio** selects the input, cue volume and optional speaker muting. A missing input falls back to the default. Restart the app if a newly connected device is missing. The first and last audio frames control the start and stop cues. Cancel skips the stop cue.
-- **Speech & polish** offers Verbatim, Natural and Concise, app style, fast short phrases, stop timing, provider and optional chat OCR. The default tail is up to 300 ms with 50 ms of silence. After 5.5 seconds, a 350 ms pause starts transcription in the background. Ordered segments get one rewrite.
+- **Live preview** shows the newest words above the waveform when the original input field is accessible. On CUDA, a first draft is requested after about 1.4 seconds of speech and refreshed about every 1.6 seconds during continuous speech. Drafts may change. They stay local and never enter the clipboard or history. Pause or stop takes priority over preview. Only the combined final result is delivered, once. To hide drafts while keeping background recognition, disable **Live transcript preview** under **Settings → Speech & polish**.
+- **Speech & polish** offers Verbatim, Natural and Concise, app style, fast short phrases, stop timing, provider and optional chat OCR. Both backends process and preview completed phrases during recording. After about 2.4 seconds a 220 ms pause can end a phrase. Longer phrases need shorter pauses. The default stop tail remains up to 300 ms with 50 ms of silence.
 - **History** searches original, inserted and observed text. **Home** shows 25 weeks of activity and median latency for the last 100 confirmed insertions. **Dictionary** supports quoted UTF-8 CSV and pinning recent terms. The **Personalization** report runs locally at 03:15 while the tray is running and catches up on the next launch. You can run it on demand. It reviews the last seven days without deleting older history.
 - **Translation** requires a configured text model. For local use, install with -LocalText, choose Local Qwen3 and save. Allow warm-up time and a longer CPU timeout. Local inference can be slow or produce awkward translations. Alternatively, configure DeepSeek, Gemini or an OpenAI-compatible provider. Unavailable or rejected rewrites fall back to local cleanup. Failed translations keep the original text.
 
@@ -50,7 +59,7 @@ FlowType rechecks the foreground window, executable, focused control, password m
 
 Some chat apps hide fields. **Paste targets** can allow an unverified paste to a chosen executable in a matching window. Line breaks can execute commands in terminals. Unconfirmed actions never count as measured insertions. Only the latest verified field can supply corrections, sampled at 6 and 18 seconds and on Return for up to 120 seconds. Fast sends, slow UI Automation providers and inaccessible editors can prevent observation.
 
-Speech uses a private child process with a resident [Qwen3-ASR-1.7B INT8 model](https://huggingface.co/thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8) and sherpa-onnx. The export has a smaller context than MLX. Hints prioritize recent entries within 128 UTF-8 bytes, and long speech is split near quiet points at up to 12 seconds. The optional [Qwen3-1.7B GGUF](https://huggingface.co/Qwen/Qwen3-1.7B-GGUF) runs via llama.cpp over a private pipe. Neither worker opens a listening port. Recognition, latency and punctuation may differ from the Mac build.
+The CPU backend uses a resident [Qwen3-ASR-1.7B INT8 model](https://huggingface.co/thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8) and sherpa-onnx. Hints prioritize recent entries within 128 UTF-8 bytes, and long speech is split near quiet points at up to 12 seconds. The optional [Qwen3-1.7B GGUF](https://huggingface.co/Qwen/Qwen3-1.7B-GGUF) runs via llama.cpp over a private pipe. Neither worker opens a listening port. Recognition, latency and punctuation may differ between backends.
 
 Audio stays local. Enabling cloud processing may send transcripts, app and window names, nearby text, recent results, terms and learned preferences to the chosen provider. Charges may apply. Opt-in chat recognition uses local RapidOCR for WeChat, WeCom, Lark, Feishu and Slack with cloud polishing. Only matching terms can reach the provider. Images stay in memory. Zero OCR lines disables it.
 
@@ -63,5 +72,7 @@ Keep **%LOCALAPPDATA%\FlowType** private. It contains config.json, plaintext pro
 .\Windows\test.ps1
 .\Windows\check-asr.ps1
 ~~~
+
+For a direct GPU speech check, quit FlowType to release its GPU memory and run `.\Windows\check-asr.ps1 -Cuda`. This check fails if CUDA is unavailable. It reports transcription time after warm-up, excluding recording and insertion.
 
 Doctor checks dependencies, model digests and running state. Exit 2 means the files passed but the app, model or shortcut is not ready. Tests use synthetic data, an offscreen UI and a private hidden edit control. The speech check generates temporary WAVs with installed US English and Mandarin SAPI voices. It prints transcripts for comparison and skips missing voices. Neither test opens the microphone. For a development environment, pass -Python with the Python 3.12 executable to either test script. Install dependencies with uv pip sync Windows/requirements.lock. Run Windows/main.py to launch from source. FLOWTYPE_HOME overrides the data root for isolated development.

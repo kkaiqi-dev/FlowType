@@ -1,7 +1,9 @@
 # Per-user installer. Keeps config, keys, vocabulary, pending audio and history on updates.
 [CmdletBinding()]
-param([switch]$LocalText, [switch]$NoStart, [switch]$NoShortcuts, [switch]$Login)
+param([switch]$LocalText, [switch]$NoStart, [switch]$NoShortcuts, [switch]$Login,
+      [switch]$Cuda, [switch]$Cpu)
 $ErrorActionPreference = 'Stop'
+if ($Cuda -and $Cpu) { throw 'Choose either -Cuda or -Cpu.' }
 if (-not [Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
     throw 'Use 64-bit PowerShell on x64 Windows.'
 }
@@ -40,18 +42,25 @@ if (!$uv) {
     }
 }
 function Install-Runtime {
-    param([string]$Folder, [string]$Lockfile)
+    param([string]$Folder, [string[]]$Lockfiles)
     $exe = Join-Path $Folder 'Scripts\python.exe'
     if (!(Test-Path -LiteralPath $exe)) {
         Invoke-Checked $uv @('venv', '--no-project', '--python', '3.12', $Folder)
     }
-    Invoke-Checked $uv @('pip', 'sync', '--python', $exe, '--only-binary', ':all:', $Lockfile)
+    Invoke-Checked $uv (@('pip', 'sync', '--python', $exe, '--only-binary', ':all:') + $Lockfiles)
 }
 $previous = $env:FLOWTYPE_HOME
 $env:FLOWTYPE_HOME = $root
 try {
-    Install-Runtime "$root\venv" "$PSScriptRoot\requirements.lock"
+    $enabled = Join-Path $root 'cuda.enabled'
+    $useCuda = $Cuda -or (!$Cpu -and (Test-Path -LiteralPath $enabled -PathType Leaf))
+    $packages = @("$PSScriptRoot\requirements.lock")
+    if ($useCuda) { $packages += "$PSScriptRoot\requirements-cuda.txt" }
+    Install-Runtime "$root\venv" $packages
     Invoke-Checked $python @('-X', 'utf8', "$PSScriptRoot\recognizer.py", '--download')
+    if ($useCuda) {
+        Invoke-Checked $python @('-X', 'utf8', "$PSScriptRoot\cuda_asr.py", '--download')
+    }
     if ($LocalText) {
         $optional = Join-Path $root 'local-model'
         $null = New-Item -ItemType Directory -Force -Path $optional
@@ -71,6 +80,11 @@ try {
     }
     Invoke-Checked $python @('-X', 'utf8', "$dest\Service\storage.py")
     Invoke-Checked $python @('-X', 'utf8', "$dest\Windows\main.py", '--icon', "$root\FlowType.ico")
+    if ($useCuda) {
+        $null = New-Item -ItemType File -Path $enabled -Force
+    } elseif ($Cpu -and (Test-Path -LiteralPath $enabled -PathType Leaf)) {
+        Remove-Item -LiteralPath $enabled
+    }
     $entry = '-X utf8 "' + $dest + '\Windows\main.py"'
     if (!$NoShortcuts) {
         $shell = New-Object -ComObject WScript.Shell

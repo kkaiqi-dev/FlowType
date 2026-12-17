@@ -3,6 +3,7 @@ import argparse
 import os
 import re
 import sys
+import time
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -103,25 +104,34 @@ def load():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cuda", action="store_true", help="Test the optional NVIDIA backend without fallback")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--download", action="store_true")
     group.add_argument("--verify", action="store_true")
     group.add_argument("--test-wav", nargs="+", help="Transcribe mono 16 kHz PCM16 WAV files")
     args = parser.parse_args()
+    if args.cuda and not args.test_wav:
+        parser.error("--cuda requires --test-wav")
     if not args.test_wav:
         verify(download=args.download)
         print("Verified Qwen3-ASR-1.7B INT8.")
         return
-    model = load()
+    if args.cuda:
+        import cuda_asr
+        model = cuda_asr.load()
+    else:
+        model = load()
+    print("NVIDIA CUDA" if args.cuda else "CPU")
     for path in args.test_wav:
         with wave.open(path, "rb") as f:
             if (f.getnchannels(), f.getframerate(), f.getsampwidth()) != (1, RATE, 2):
                 parser.error("Expected mono PCM16, 16 kHz WAV")
             samples = np.frombuffer(f.readframes(f.getnframes()), dtype="<i2").astype(np.float32)
+        start = time.perf_counter()
         result = model.generate(samples / 32768, hotwords=["Alex", "API", "review"])
         if not result.text:
             raise SystemExit("Empty transcript")
-        print(result.text)
+        print(f"{1000 * (time.perf_counter() - start):.0f} ms  {result.text}")
 
 
 if __name__ == "__main__":

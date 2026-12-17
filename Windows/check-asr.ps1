@@ -1,5 +1,5 @@
 ﻿# Speak directly into temporary WAV files. No microphone, user history or cloud calls.
-param([string]$Python = "$env:LOCALAPPDATA\FlowType\venv\Scripts\python.exe")
+param([string]$Python = "$env:LOCALAPPDATA\FlowType\venv\Scripts\python.exe", [switch]$Cuda)
 $ErrorActionPreference = 'Stop'
 $voice = New-Object -ComObject SAPI.SpVoice
 $cases = @(
@@ -30,7 +30,9 @@ try {
         }
     }
     if (!$files.Count) { throw 'Install an English (US) or Mandarin (China) desktop voice first.' }
-    & $Python -X utf8 "$PSScriptRoot\recognizer.py" --test-wav @files
+    $options = @()
+    if ($Cuda) { $options += '--cuda' }
+    & $Python -X utf8 "$PSScriptRoot\recognizer.py" @options --test-wav @files
     if ($LASTEXITCODE) { throw 'Offline speech check failed.' }
 } finally {
     foreach ($file in $files) { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }

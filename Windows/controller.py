@@ -1,6 +1,7 @@
 """Tray application and the lifecycle of a dictation."""
 import os
 import shutil
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import suppress
@@ -13,7 +14,7 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 import storage as store
 from backend import ASR, Backend, Take, join
-from capture import Recorder, cue
+from capture import Recorder, cue, quiet_tail
 from hotkeys import Hotkeys, PowerEvents
 from hub import Hub
 from hub_widgets import is_chinese, trigger_name
@@ -37,6 +38,7 @@ class Controller(QObject):
         self.app = app
         self.desktop = desktop
         self.take = self.recorder = self.watch = None
+        self.draft_abort = self.last_draft = None
         self.phase = "idle"
         self.last_delivery = ""
         self.ram = []
@@ -116,6 +118,8 @@ class Controller(QObject):
     def warmed(self, future):
         self.warming = False
         self.ready = not future.exception()
+        if self.recorder:
+            self.recorder.live = self.asr.device == "cuda" and self.take.cfg.get("live_preview", True)
         if not self.ready and not self.take:
             self.note("Speech model unavailable. Run setup again.", "识别模型不可用，请重新运行安装脚本")
         self.sync()
@@ -150,6 +154,7 @@ class Controller(QObject):
         else:
             self.meter.stop()
         status = dict(pid=os.getpid(), hotkey=self.hooks, recording=recording,
+                      asrDevice=self.asr.device, cudaFallback=self.asr.fallback, phase=self.phase,
                       audioActive=bool(self.recorder and self.recorder.active), service=self.ready,
                       lastDelivery=self.last_delivery, triggerKey=self.cfg["trigger_key"],
                       localTextReady=self.last_health.get("local_text_ready", False),
@@ -159,9 +164,52 @@ class Controller(QObject):
                 store.write("status.json", status)
 
     def update_meter(self):
-        if self.recorder:
+        if self.recorder and self.phase == "recording":
             self.pill.meter.meter(self.recorder.level)
             self.hub.set_status(self.ready, True, self.recorder.level)
+            if self.desktop and self.pill.draft.isVisible():
+                field = self.take.target.result().field  # resolved before showing any text
+                if win32gui.GetForegroundWindow() != field.window.hwnd:
+                    self.pill.clear_preview()
+            self.update_draft()
+
+    def update_draft(self):
+        take = self.take
+        current = self.recorder.draft
+        if (not current or current is self.last_draft or self.draft_abort
+                or self.asr.device != "cuda" or current[0] != len(take.results)
+                or (take.results and not take.results[-1].done())):
+            return
+        # A replaceable snapshot never enters results, storage or the text
+        # provider. A pause or key-up always preempts this low-priority job.
+        self.last_draft = current
+        abort = self.draft_abort = threading.Event()
+        job = self.recognition.submit(self.asr.decode, current[1], abort, draft=True)
+
+        def display(future):
+            if self.draft_abort is abort:
+                self.draft_abort = None
+                if not future.exception() and future.result()[0]:
+                    self.show_preview(take, future.result()[0])
+
+        self.then(job, display)
+
+    def discard_draft(self):
+        if self.draft_abort:
+            self.draft_abort.set()
+        self.draft_abort = self.last_draft = None
+
+    def show_preview(self, take, extra=""):
+        if (take is not self.take or self.phase != "recording" or not take.cfg.get("live_preview", True)
+                or not take.target.done()
+                or take.target.exception()):
+            return
+        field = take.target.result().field
+        if not field or (self.desktop and win32gui.GetForegroundWindow() != field.window.hwnd):
+            self.pill.clear_preview()
+            return
+        parts = [f.result()[0] for f in take.results[-4:] if f.done() and not f.exception()]
+        self.pill.preview(join([*parts, extra]))
 
     def preview(self, volume):
         if not self.take:
@@ -190,6 +238,7 @@ class Controller(QObject):
         self.phase = "recording"
         take.target = self.capture_target(cfg)
         rec = self.recorder = Recorder(take)
+        rec.live = self.asr.device == "cuda" and cfg.get("live_preview", True)
         self.pill.message(self.t("Starting…", "正在启动…"), recording=True, zh=self.zh)
         self.sync()
         job = self.audio.submit(rec.run,
@@ -214,6 +263,7 @@ class Controller(QObject):
             self.phase = "stopping"
             self.take.stopped = time.monotonic()
             self.recorder.stop.set()
+            self.discard_draft()
             self.pill.message(self.t("Finishing…", "正在结束…"), zh=self.zh)
             self.sync()
 
@@ -230,15 +280,26 @@ class Controller(QObject):
             self.clear()
 
     def clear(self):
+        self.discard_draft()
         self.take = self.recorder = None
         self.phase = "idle"
         self.pill.hide()
         self.sync()
 
+    def recognize_part(self, take, index, wav):
+        # Keep the complete PCM for duration accounting and offline recovery.
+        if index and quiet_tail(wav):
+            wav = b""
+        return self.recognition.submit(self.asr.decode, wav, take.cancelled)
+
     def segment(self, take, wav):
         if take is self.take:
+            self.discard_draft()
+            job = self.recognize_part(take, len(take.wavs), wav)
             take.wavs.append(wav)
-            take.results.append(self.recognition.submit(self.asr.decode, wav, take.cancelled))
+            take.results.append(job)
+            if self.phase == "recording":
+                self.then(job, lambda _: self.show_preview(take))
 
     def recorded(self, take, future):
         if take is not self.take:
@@ -396,7 +457,7 @@ class Controller(QObject):
         take.target = None
         take.cancelled.clear()
         take.stopped = time.monotonic()
-        take.results = [self.recognition.submit(self.asr.decode, wav, take.cancelled) for wav in take.wavs]
+        take.results = [self.recognize_part(take, i, wav) for i, wav in enumerate(take.wavs)]
         self.take = take
         self.transcribe(take)
 
@@ -442,6 +503,13 @@ class Controller(QObject):
             return action
 
         item(t("Open FlowType", "打开 FlowType"), self.hub.open_page)
+        if self.ready and self.asr.device:
+            if self.asr.device == "cuda":
+                item(t("Speech recognition · NVIDIA CUDA", "语音识别 · NVIDIA CUDA"))
+            elif self.asr.fallback:
+                item(t("GPU unavailable · Using CPU", "显卡暂不可用 · 已回退 CPU"))
+            else:
+                item(t("Speech recognition · CPU", "语音识别 · CPU"))
         if not self.ready:
             if self.warming:
                 item(t("Loading speech model…", "正在加载语音模型…"))

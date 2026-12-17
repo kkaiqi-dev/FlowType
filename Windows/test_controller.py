@@ -63,12 +63,13 @@ class Contracts(unittest.TestCase):
     def test_pause_and_tail(self):
         parts = Segments()
         parts.feed(np.full(83040, .1, dtype="float32"))
-        parts.feed(np.zeros(5440, dtype="float32"))
+        parts.feed(np.zeros(2400, dtype="float32"))
         self.assertFalse(parts.split)
         parts.feed(np.zeros(160, dtype="float32"))
         self.assertTrue(parts.split)
         with wave.open(io.BytesIO(parts.pop())) as wav:
-            self.assertEqual(wav.getparams()[:4], (1, 2, 16000, 88640))
+            # The next segment keeps a 50 ms lead-in from the pause.
+            self.assertEqual(wav.getparams()[:4], (1, 2, 16000, 84800))
         parts.feed(np.zeros(1600, dtype="float32"))
         parts.finish(store.DEFAULTS)
         parts.feed(np.zeros(640, dtype="float32"))
@@ -135,6 +136,8 @@ class Lifecycle(unittest.TestCase):
             rec.stop.wait(2)
             return b"2" * 32044
         self.target.paste.side_effect = deliver
+        self.capture_run = Recorder.run
+        self.enterContext(patch("capture._open", side_effect=AssertionError("Unexpected device access")))
         self.enterContext(patch.object(Recorder, "run", audio))
         self.controller = Controller(self.app, desktop=False)
         self.addCleanup(self.controller.close)
@@ -150,6 +153,157 @@ class Lifecycle(unittest.TestCase):
     def history(self):
         with store.db() as db:
             return [dict(row) for row in db.execute("SELECT * FROM history")]
+
+    def start_stream(self, device="cuda"):
+        # Exercise Recorder and the real segmented capture path. Only the device
+        # callback and ASR worker are synthetic. A resolved target avoids races
+        # between UI Automation and the first, artificially fast ASR result.
+        self.stream = None
+
+        def fake_open(name, callback):
+            self.stream = callback
+            return Mock(active=True), 16000
+
+        self.enterContext(patch("capture._open", fake_open))
+        self.enterContext(patch.object(Recorder, "run", self.capture_run))
+        c = self.controller
+        self.preview = self.enterContext(patch.object(c.pill, "preview", wraps=c.pill.preview))
+        c.cfg["tail_seconds"] = 0
+        c.asr.device = device
+        c.start()
+        self.wait(lambda: self.stream and c.take.target.done())
+        return c
+
+    def feed(self, ms, level=.1):
+        samples = np.full((16 * ms, 1), level, dtype="float32")
+        self.stream(samples, len(samples), None, Mock(input_overflow=False))
+
+    def blocked_preview(self):
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def decode(wav, abort, *, draft=False):
+            if draft:
+                started.set()
+                # Simulate a worker which replies even after interruption.
+                release.wait(5)
+                return "obsolete", 300
+            return "final", 9
+
+        self.decode.side_effect = decode
+        self.feed(1500)
+        self.wait(started.is_set)
+        return self.controller.draft_abort, release
+
+    def test_preview_is_cumulative_without_delivery_or_persistence(self):
+        c = self.start_stream()
+        self.decode.side_effect = [("guess", 80), ("Good", 8), ("moon", 90), ("morning", 12)]
+        self.feed(1500)
+        self.wait(lambda: c.pill.draft.text() == "guess")
+        self.assertTrue(c.pill.draft.isVisible())
+        self.assertFalse(c.take.wavs or c.take.results)
+        self.feed(1000)
+        self.feed(250, 0)
+        self.wait(lambda: c.pill.draft.text() == "Good")
+        self.feed(1500)
+        self.wait(lambda: c.pill.draft.text() == "Good moon")
+        self.assertEqual(c.phase, "recording")
+        self.assertEqual(len(c.take.wavs), 1)
+        self.assertFalse(self.history() or Take.saved())
+        self.target.context.assert_not_called()
+        self.target.paste.assert_not_called()
+        self.copy.assert_not_called()
+        c.action("toggle")
+        self.assertTrue(c.pill.draft.isHidden())
+        self.wait(lambda: c.phase == "idle")
+        row, = self.history()
+        self.assertEqual((row["raw"], row["asr_ms"], row["audio_ms"]), ("Good morning", 20, 4250))
+        self.assertEqual(self.target.paste.call_count, 1)
+        self.assertEqual(self.target.paste.call_args.args[0], "Good morning")
+        self.assertEqual([call.kwargs.get("draft", False) for call in self.decode.call_args_list],
+                         [True, False, True, False])
+
+    def test_cpu_previews_only_completed_segments(self):
+        c = self.start_stream(device="cpu")
+        self.assertFalse(c.recorder.live)
+        self.feed(2500)
+        self.feed(250, 0)
+        self.wait(lambda: c.pill.draft.text() == "Good morning")
+        self.assertEqual(self.decode.call_count, 1)
+        self.assertFalse(self.decode.call_args.kwargs.get("draft"))
+        self.assertFalse(self.history())
+        self.target.paste.assert_not_called()
+        c.cancel()
+
+    def test_stop_preempts_preview_and_ignores_late_reply(self):
+        c = self.start_stream()
+        abort, release = self.blocked_preview()
+        c.action("toggle")
+        self.assertTrue(abort.is_set())
+        self.assertFalse(c.take.cancelled.is_set())
+        release.set()
+        self.wait(lambda: c.phase == "idle")
+        self.preview.assert_not_called()
+        row, = self.history()
+        self.assertEqual((row["raw"], row["asr_ms"]), ("final", 9))
+
+    def test_pause_preempts_preview_and_displays_only_recognized_segment(self):
+        c = self.start_stream()
+        abort, release = self.blocked_preview()
+        self.feed(1000)
+        self.feed(250, 0)
+        self.wait(lambda: c.take.results)
+        self.assertTrue(abort.is_set())
+        release.set()
+        self.wait(lambda: c.pill.draft.text() == "final")
+        self.preview.assert_called_once_with("final")
+        self.assertFalse(self.history())
+        c.cancel()
+        self.assertEqual(c.pill.draft.text(), "")
+
+    def test_cancelled_preview_cannot_appear_in_next_take(self):
+        c = self.start_stream()
+        abort, release = self.blocked_preview()
+        c.action("escape")
+        self.assertTrue(abort.is_set())
+        self.stream = None
+        c.start()
+        self.wait(lambda: self.stream and c.take.target.done())
+        release.set()
+        c.recognition.submit(lambda: None).result(timeout=3)
+        self.app.processEvents()
+        self.assertEqual(c.phase, "recording")
+        self.preview.assert_not_called()
+        self.assertFalse(self.history() or Take.saved())
+        c.cancel()
+
+    def test_disable_preview_keeps_background_segments(self):
+        self.controller.cfg["live_preview"] = False
+        c = self.start_stream()
+        self.assertFalse(c.recorder.live)
+        self.feed(2500)
+        self.feed(250, 0)
+        self.wait(lambda: c.take.results and c.take.results[0].done())
+        self.app.processEvents()
+        self.preview.assert_not_called()
+        self.assertEqual(self.decode.call_count, 1)
+        c.cancel()
+
+    def test_missing_initial_field_hides_both_drafts_and_segments(self):
+        self.target.field = None
+        c = self.start_stream()
+        self.feed(1500)
+        self.wait(lambda: self.decode.called and c.draft_abort is None)
+        self.feed(1000)
+        self.feed(250, 0)
+        self.wait(lambda: c.take.results and c.take.results[0].done())
+        c.recognition.submit(lambda: None).result(timeout=3)
+        self.app.processEvents()
+        self.preview.assert_not_called()
+        self.assertFalse(c.pill.draft.isVisible())
+        self.assertFalse(self.history())
+        self.target.paste.assert_not_called()
+        c.cancel()
 
     def test_shortcut_hook_passes_through_chords_and_filters_repeats(self):
         # Feed simulated structures directly to the callback. Nothing is installed.
