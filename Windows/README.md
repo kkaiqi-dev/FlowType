@@ -33,7 +33,7 @@ Quit FlowType from the tray and run `Windows\Install.cmd -Cuda` from the reposit
 
 The private speech process checks for at least 4.5 GiB of free GPU memory at startup and keeps the model resident by default. Check the tray menu for **NVIDIA CUDA**. If loading or inference fails, the process restarts on CPU and retries the affected segment. Restart FlowType to try the GPU again. The optional local text model still runs on CPU.
 
-Under **Settings → Speech & polish → Dictation → GPU sleep**, choose **Never** (default), **5 minutes**, **10 minutes** or **20 minutes**, then save. This setting applies only to NVIDIA GPU recognition. After the selected idle period, FlowType moves the speech model to system memory, freeing most of the GPU memory it used. The model stays awake during recording and recognition.
+Under **Settings → Speech & polish → Dictation → GPU sleep**, choose **Never** (default), **5 minutes**, **10 minutes**, **20 minutes**, **30 minutes** or **1 hour**, then save. This setting applies only to NVIDIA GPU recognition. After the selected idle period, FlowType moves the speech model to system memory, freeing most of the GPU memory it used. The model stays awake during recording and recognition.
 
 The next recording starts immediately while the model wakes in the background. Switching back to **Never** and saving wakes the model immediately, even before you record.
 

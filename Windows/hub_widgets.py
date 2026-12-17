@@ -32,9 +32,19 @@ def trigger_name(config, zh):
     return "右 Ctrl" if zh else "Right Ctrl"
 
 
+GPU_IDLE_CHOICES = {
+    0: ("Never", "从不"),
+    5: ("5 minutes", "5 分钟"),
+    10: ("10 minutes", "10 分钟"),
+    20: ("20 minutes", "20 分钟"),
+    30: ("30 minutes", "30 分钟"),
+    60: ("1 hour", "1 小时"),
+}
+
+
 def gpu_idle_minutes(config):
     value = config.get("gpu_idle_minutes")
-    return value if type(value) is int and value in (5, 10, 20) else 0
+    return value if type(value) is int and value in GPU_IDLE_CHOICES else 0
 
 
 def label(text, style="", wrap=False):

@@ -270,8 +270,10 @@ class Lifecycle(unittest.TestCase):
             c.setting("gpu_idle_minutes", value)
             c.park_gpu()
             self.assertFalse(c.gpu_timer.isActive())
-        c.setting("gpu_idle_minutes", 10)
-        self.assertEqual(c.gpu_timer.interval(), 600_000)
+        for minutes, interval in ((30, 1_800_000), (60, 3_600_000), (10, 600_000)):
+            c.setting("gpu_idle_minutes", minutes)
+            self.assertTrue(c.gpu_timer.isActive())
+            self.assertEqual(c.gpu_timer.interval(), interval)
         self.start_stream()
         self.assertFalse(c.gpu_timer.isActive())
         c.setting("gpu_idle_minutes", 20)

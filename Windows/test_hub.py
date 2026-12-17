@@ -104,8 +104,11 @@ class HubTests(TestCase):
         self.assertEqual(editor.gpu_idle.currentText(), "Never")
         self.assertEqual(editor.gpu_idle.accessibleName(), "GPU sleep")
         self.assertIn("NVIDIA", editor.gpu_idle.accessibleDescription())
-        self.assertEqual([editor.gpu_idle.itemData(i) for i in range(editor.gpu_idle.count())], [0, 5, 10, 20])
-        for minutes in (5, 10, 20, 0):
+        self.assertEqual([editor.gpu_idle.itemData(i) for i in range(editor.gpu_idle.count())],
+                         [0, 5, 10, 20, 30, 60])
+        self.assertEqual([editor.gpu_idle.itemText(i) for i in range(editor.gpu_idle.count())],
+                         ["Never", "5 minutes", "10 minutes", "20 minutes", "30 minutes", "1 hour"])
+        for minutes in (5, 10, 20, 30, 60, 0):
             with self.subTest(minutes=minutes):
                 editor.gpu_idle.setCurrentIndex(editor.gpu_idle.findData(minutes))
                 editor.save()
@@ -114,7 +117,8 @@ class HubTests(TestCase):
                 self.assertEqual(value, minutes)
                 editor = Settings(store.settings(), True, "speech")
                 self.assertEqual(editor.gpu_idle.accessibleName(), "显卡休眠")
-                self.assertEqual(editor.gpu_idle.currentText(), f"{minutes} 分钟" if minutes else "从不")
+                expected = {0: "从不", 60: "1 小时"}.get(minutes, f"{minutes} 分钟")
+                self.assertEqual(editor.gpu_idle.currentText(), expected)
 
     def test_invalid_gpu_sleep_falls_back_to_never(self):
         for value in (None, True, -1, 15, "5", 10.0, [20]):
