@@ -12,6 +12,7 @@ from unittest.mock import patch, Mock
 
 import numpy as np
 import win32con as vk
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QSystemTrayIcon
 
 from backend import Take, join, limited
@@ -159,12 +160,12 @@ class Lifecycle(unittest.TestCase):
         self.addCleanup(c.menu.hide)
         self.assertIs(c.tray.contextMenu(), c.menu)
         c.tray.activated.emit(QSystemTrayIcon.Trigger)
-        self.assertTrue(c.menu.isVisible())
+        self.assertFalse(c.menu.isVisible())
+        self.assertEqual(c.tray_click.interval(), self.app.doubleClickInterval())
+        self.wait(c.menu.isVisible)
         self.assertFalse(c.hub.isVisible())
         first = c.menu.actions()[0]
         self.assertEqual(first.text(), c.t("Open FlowType", "打开 FlowType"))
-        c.tray.activated.emit(QSystemTrayIcon.DoubleClick)
-        self.assertIs(c.menu.actions()[0], first)
         c.menu.hide()
         first.trigger()
         self.wait(c.hub.isVisible)
@@ -172,12 +173,40 @@ class Lifecycle(unittest.TestCase):
         self.assertTrue(c.hub.pool.waitForDone(5000))
         c.hub.close()
         c.tray.activated.emit(QSystemTrayIcon.Trigger)
-        self.assertTrue(c.menu.isVisible())
+        self.wait(c.menu.isVisible)
         c.menu.hide()
         c.menu.actions()[0].trigger()
         self.wait(c.hub.isVisible)
         self.assertTrue(c.hub.pool.waitForDone(5000))
         self.assertIsNone(c.take)
+
+    def test_tray_double_click_opens_window_without_delayed_menu(self):
+        c = self.controller
+        self.addCleanup(c.hub.close)
+        self.addCleanup(c.menu.hide)
+        shown = Mock()
+        c.menu.aboutToShow.connect(shown)
+        c.tray.activated.emit(QSystemTrayIcon.Trigger)
+        self.assertTrue(c.tray_click.isActive())
+        c.tray.activated.emit(QSystemTrayIcon.DoubleClick)
+        self.assertFalse(c.tray_click.isActive())
+        self.assertTrue(c.hub.isVisible())
+        self.assertEqual(c.hub.page, "home")
+        QTest.qWait(self.app.doubleClickInterval() + 50)
+        shown.assert_not_called()
+        self.assertFalse(c.menu.isVisible())
+        self.assertIsNone(c.take)
+        self.assertTrue(c.hub.pool.waitForDone(5000))
+
+    def test_tray_context_menu_and_shutdown_cancel_single_click(self):
+        c = self.controller
+        c.tray.activated.emit(QSystemTrayIcon.Trigger)
+        c.tray.activated.emit(QSystemTrayIcon.Context)
+        self.assertFalse(c.tray_click.isActive())
+        self.assertFalse(c.hub.isVisible())
+        c.tray.activated.emit(QSystemTrayIcon.Trigger)
+        c.close()
+        self.assertFalse(c.tray_click.isActive())
 
     def test_open_from_tray_restores_minimized_settings_draft(self):
         c = self.controller
@@ -190,6 +219,10 @@ class Lifecycle(unittest.TestCase):
         c.menu.actions()[0].trigger()
         self.wait(lambda: not c.hub.isMinimized())
         self.assertTrue(c.hub.isVisible())
+        self.assertEqual(c.hub.editor.quick.text(), "Test word")
+        c.hub.showMinimized()
+        c.tray.activated.emit(QSystemTrayIcon.DoubleClick)
+        self.assertFalse(c.hub.isMinimized())
         self.assertEqual(c.hub.editor.quick.text(), "Test word")
         self.assertEqual(store.settings()["vocabulary"], [])
 

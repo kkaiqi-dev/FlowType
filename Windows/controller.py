@@ -64,6 +64,9 @@ class Controller(QObject):
         app.setWindowIcon(self.icons[0])
         self.tray = QSystemTrayIcon(self.icons[0], self)
         self.menu = QMenu()
+        self.tray_click = QTimer(self, singleShot=True, timerType=Qt.PreciseTimer)
+        self.tray_click.timeout.connect(self.show_tray_menu)
+        self.menu.aboutToShow.connect(self.tray_click.stop)
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self.activate)
         self.menu.aboutToShow.connect(self.populate)
@@ -421,10 +424,21 @@ class Controller(QObject):
             self.note("No recent transcripts", "暂无转写")
 
     def activate(self, reason):
-        # Match the Mac waveform menu. Qt already handles right-click via
-        # setContextMenu. A following double-click must not rebuild a live menu.
-        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) and not self.menu.isVisible():
-            self.menu.popup(QCursor.pos())
+        # Windows sends the first click before it can recognize a double-click.
+        # Popping up the menu immediately would intercept the second click.
+        self.tray_click.stop()
+        if self.closed:
+            return
+        if reason == QSystemTrayIcon.DoubleClick:
+            self.menu.hide()
+            self.hub.reopen(home=True)
+        elif reason == QSystemTrayIcon.Trigger and not self.menu.isVisible():
+            self.tray_click_pos = QCursor.pos()
+            self.tray_click.start(self.app.doubleClickInterval())
+
+    def show_tray_menu(self):
+        if not self.closed and not self.menu.isVisible():
+            self.menu.popup(self.tray_click_pos)
             ensure_visible(self.menu)
 
     def setting(self, key, value):
@@ -514,6 +528,7 @@ class Controller(QObject):
         # events. Retire its target before shutting down the input executor.
         self.watch = None
         self.timer.stop()
+        self.tray_click.stop()
         self.keys.close()
         if self.power:
             self.app.removeNativeEventFilter(self.power)

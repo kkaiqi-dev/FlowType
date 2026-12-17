@@ -36,7 +36,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Windows\install.
 
 ## 操作
 
-单击任务栏右下角的波形图标，在菜单第一项选择 **打开 FlowType**。如果图标被折叠，先点小三角。右键也能打开同一菜单。从开始菜单再次启动 FlowType 可以直接唤起窗口。关闭窗口后仍可使用右 Ctrl 听写。
+**双击任务栏右下角的波形图标**，直接打开或恢复 FlowType 窗口。若图标被折叠，先点小三角。单击后菜单会稍等片刻再弹出，等待时间取决于 Windows 的双击速度设置。右键可立即打开同一菜单。从开始菜单再次启动 FlowType 也能唤起窗口。关闭窗口后仍可使用右 Ctrl 听写。
 
 | 功能 | 快捷键 |
 | --- | --- |
