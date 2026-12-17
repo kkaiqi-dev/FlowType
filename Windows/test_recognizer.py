@@ -51,6 +51,15 @@ class ModelTests(unittest.TestCase):
         self.assertTrue(all(.5 <= len(p) / asr.RATE <= 12 for p in parts))
         np.testing.assert_array_equal(np.concatenate(parts), samples)
 
+    def test_long_cuda_input_uses_shared_sixty_second_window(self):
+        samples = np.ones(61 * asr.RATE, dtype=np.float32)
+        samples[58 * asr.RATE:59 * asr.RATE] = 0
+        self.assertEqual(len(list(asr._chunks(samples[:60 * asr.RATE], 60, max_seconds=60))), 1)
+        chunks = list(asr._chunks(samples, 60, max_seconds=60))
+        self.assertEqual(len(chunks), 2)
+        self.assertTrue(58 < len(chunks[0]) / asr.RATE < 59)
+        np.testing.assert_array_equal(np.concatenate(chunks), samples)
+
     def test_per_utterance_hints_and_language_markers(self):
         backend = Mock()
         model = asr.Recognizer(backend)

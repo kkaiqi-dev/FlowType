@@ -51,10 +51,10 @@ def _hotwords(words):
     return ",".join(selected)
 
 
-def _chunks(samples, seconds):
+def _chunks(samples, seconds, *, max_seconds=12):
     # Normal speech has already been split on pauses in the audio capture
     # layer. Split uninterrupted speech near a quiet point to avoid truncation.
-    limit = min(12, max(1, int(seconds))) * RATE
+    limit = min(max_seconds, max(1, int(seconds))) * RATE
     frame = RATE // 10
     while len(samples) > limit:
         end = min(limit, len(samples) - RATE // 2)

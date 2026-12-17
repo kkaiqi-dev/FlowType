@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import soxr
 
-from capture import Recorder, Segments, quiet_tail
+from capture import Recorder, Segments
 
 
 def tone(ms, level=.08):
@@ -29,150 +29,140 @@ def pcm(wav):
 
 
 class Pauses(unittest.TestCase):
-    def test_wait_for_a_pause_before_the_recognizer_limit(self):
-        for duration, pause in ((2400, 220), (5000, 160), (9000, 120), (11000, 120)):
-            with self.subTest(duration=duration):
-                parts = Segments()
-                parts.feed(tone(duration))
-                parts.feed(silence(pause - 10))
-                self.assertFalse(parts.split)
-                parts.feed(silence(10))
-                self.assertTrue(parts.split)
-                self.assertEqual(len(pcm(parts.pop())), (duration + pause - 50) * 32)
-                self.assertTrue(quiet_tail(parts.pop()))
+    def test_requires_voice_duration_and_350_ms_of_silence(self):
+        parts = Segments()
+        parts.feed(silence(6500))
+        self.assertFalse(parts.split)
+        self.assertFalse(parts.has_samples)
 
-    def test_unbroken_speech_cuts_at_energy_minima_and_retains_suffix(self):
+        parts = Segments()
+        parts.feed(tone(5140))
+        parts.feed(silence(350))
+        self.assertFalse(parts.split)
+        parts.feed(silence(10))
+        self.assertTrue(parts.split)
+        self.assertEqual(len(pcm(parts.pop())), 88_000 * 2)
+        self.assertEqual(parts.index, 1)
+        self.assertFalse(parts.split)
+        self.assertFalse(parts.voiced)
+        self.assertFalse(parts.audible)
+        self.assertTrue(parts.has_samples)
+        self.assertEqual(parts.quiet, 0)
+        self.assertEqual(len(parts.partial), 0)
+
+        parts.feed(np.full(96_000, -.5, dtype="float32"))
+        parts.feed(np.zeros(5599, dtype="float32"))
+        self.assertFalse(parts.split)
+        parts.feed(np.zeros(1, dtype="float32"))
+        self.assertTrue(parts.split)
+        second = pcm(parts.pop())
+        self.assertEqual(len(second), (96_000 + 5_600) * 2)
+        self.assertEqual(second[:2], bytes([1, 192]))
+        self.assertEqual(parts.index, 2)
+
+    def test_uninterrupted_speech_is_not_split_by_elapsed_time(self):
         samples = tone(24000)
-        # 100 ms dips are too short to trigger a natural split by themselves.
         for at in (10100, 20250):
-            samples[at * 16:(at + 100) * 16] *= .1
+            samples[at * 16:(at + 100) * 16] = 0
         parts = Segments()
-        parts.feed(samples)
-        chunks = []
-        while parts.split:
-            chunks.append(pcm(parts.pop()))
-        chunks.append(pcm(parts.pop()))
-        self.assertEqual([len(chunk) // 32 for chunk in chunks], [10150, 10150, 3700])
-        self.assertEqual(b"".join(chunks), (samples * 32767).astype("<i2").tobytes())
+        for start in range(0, len(samples), 1037):
+            parts.feed(samples[start:start + 1037])
+            self.assertFalse(parts.split)
+        self.assertEqual(pcm(parts.pop(final=True)), (samples * 32767).astype("<i2").tobytes())
 
-    def test_no_cut_on_startup_or_between_syllables(self):
+    def test_fixed_rms_and_complete_block_at_cut(self):
         parts = Segments()
-        parts.feed(np.concatenate([silence(3000), tone(140), silence(2500)]))
+        parts.feed(np.full(88_000, .0049, dtype="float32"))
+        self.assertTrue(parts.audible)
+        self.assertFalse(parts.voiced)
         self.assertFalse(parts.split)
-        parts = Segments()
-        parts.feed(np.tile(np.concatenate([tone(300), silence(90)]), 25))
-        self.assertFalse(parts.split)
-        parts.feed(silence(30))
+        parts.feed(np.full(160, .0051, dtype="float32"))
+        self.assertTrue(parts.voiced)
+        self.assertEqual(parts.quiet, 0)
+        parts.feed(np.zeros(5639, dtype="float32"))
         self.assertTrue(parts.split)
+        self.assertEqual(len(pcm(parts.pop())), (88_000 + 160 + 5639) * 2)
+        self.assertEqual(len(parts.partial), 0)
 
-    def test_adapts_to_louder_background_and_then_a_quiet_speaker(self):
-        parts = Segments()
-        noise = np.random.default_rng(42).normal(0, .008, 16 * 230).astype("float32")
-        parts.feed(np.concatenate([tone(2700, .1), noise]))
-        self.assertTrue(parts.split)
-        parts.pop()
-        parts.feed(tone(2700, .008))
-        self.assertFalse(parts.split)
-        parts.feed(silence(220))
-        self.assertTrue(parts.split)
-
-    def test_boundaries_do_not_depend_on_resampler_block_size(self):
-        samples = np.concatenate([tone(2700), silence(230), tone(2810), silence(270), tone(230)])
-        expected = (samples * 32767).astype("<i2").tobytes()
-        for block in (137, 328, 1024, len(samples)):
-            with self.subTest(block=block):
+    def test_only_digital_silence_after_a_cut_is_an_empty_marker(self):
+        for value in (0, 11, -11, 12, -12):
+            with self.subTest(value=value):
                 parts = Segments()
-                wavs = []
-                for start in range(0, len(samples), block):
-                    parts.feed(samples[start:start + block])
-                    while parts.split:
-                        wavs.append(parts.pop())
-                wavs.append(parts.pop())
-                self.assertEqual(len(wavs), 3)
-                self.assertEqual(len(pcm(wavs[0])), 2870 * 32)
-                self.assertEqual(len(pcm(wavs[1])), 3040 * 32)
-                self.assertEqual(b"".join(map(pcm, wavs)), expected)
-                self.assertFalse(quiet_tail(wavs[-1]))
+                parts.feed(tone(5500))
+                parts.feed(silence(350))
+                self.assertTrue(parts.split)
+                parts.pop()
+                parts.finish({"silence_ms": 50, "tail_seconds": .3})
+                tail = silence(50)
+                tail[-1] = value / 32767
+                parts.feed(tail)
+                self.assertEqual(parts.audible, abs(value) >= 12)
+                self.assertEqual(len(parts.pop(final=True)), 44 + (1600 if abs(value) >= 12 else 0))
 
-    def test_skip_noise_after_cut_but_preserve_a_short_quiet_word(self):
-        soft = Segments()
-        soft.feed(tone(500, .006))
-        self.assertFalse(quiet_tail(soft.pop()))
-        rng = np.random.default_rng(47)
-        for word, skip in ((silence(500), True), (tone(10), True), (tone(90, .004), False)):
-            parts = Segments()
-            parts.feed(tone(2700))
-            samples = np.concatenate([silence(240), word, silence(100)])
-            parts.feed(samples + rng.normal(0, .0008, samples.size).astype("float32"))
-            self.assertTrue(parts.split)
-            parts.pop()
-            tail = parts.pop()
-            self.assertEqual(quiet_tail(tail), skip)
-            self.assertEqual(len(pcm(tail)), (len(samples) - 170 * 16) * 2)
-
-    def test_tail_ignores_pre_stop_silence_and_truncates_oversized_block(self):
+    def test_tail_bounds_match_original_preferences(self):
         parts = Segments()
+        parts.finish({"silence_ms": 4000, "tail_seconds": 18})
+        self.assertEqual(parts.silence, 16000)
+        self.assertEqual(parts.remaining, 48000)
+
+    def test_tail_restarts_silence_after_speech_and_caps_oversized_blocks(self):
+        parts = Segments()
+        parts.feed(tone(20))
         parts.feed(silence(109))
-        parts.finish({"silence_ms": 50, "tail_seconds": .2})
-        parts.feed(silence(49))
+        parts.finish({"silence_ms": 50, "tail_seconds": .3})
+        parts.feed(silence(40))
+        parts.feed(tone(10))
+        parts.feed(np.zeros(799, dtype="float32"))
         self.assertGreater(parts.remaining, 0)
-        parts.feed(silence(60))
+        parts.feed(np.full(513, 0., dtype="float32"))
         self.assertEqual(parts.remaining, 0)
-        self.assertEqual(len(pcm(parts.pop())), (109 + 50) * 32)
+        self.assertEqual(len(pcm(parts.pop(final=True))), (20 + 109 + 40 + 10 + 50) * 32)
 
+    def test_no_split_while_stopping_and_no_input_beyond_tail(self):
+        parts = Segments()
+        parts.feed(tone(6000))
+        parts.finish({"silence_ms": 0, "tail_seconds": .5})
+        parts.feed(silence(400))
+        self.assertFalse(parts.split)
+        parts.feed(tone(250))
+        self.assertEqual(parts.remaining, 0)
+        self.assertEqual(len(pcm(parts.pop(final=True))), 6500 * 32)
 
-class Drafts(unittest.TestCase):
-    def run_capture(self, live):
+        parts = Segments()
+        parts.feed(np.array([np.nan, np.inf, -np.inf], dtype="float32"))
+        parts.finish({"silence_ms": 50, "tail_seconds": 0})
+        parts.feed(tone(30))
+        self.assertFalse(parts.has_samples)
+        self.assertEqual(pcm(parts.pop(final=True)), bytes(6))
+
+    def test_recorder_submits_only_complete_segments_in_order(self):
         cfg = {"sound": False, "mute": False, "silence_ms": 0, "tail_seconds": 0}
         take = SimpleNamespace(cfg=cfg, cancelled=threading.Event())
         rec = Recorder(take)
-        self.assertIsNone(rec.draft)
-        self.assertFalse(rec.live)
-        rec.live = live
-        previews, committed = [], []
-        samples = [tone(1390), tone(10), tone(1590), tone(10), silence(220), tone(1400)]
+        committed = []
+        blocks = [tone(1400), tone(1600), silence(220), tone(2600), silence(350),
+                  tone(12000), silence(350), tone(150)]
 
         class Stream:
             @property
             def active(self):
-                previews.append(rec.draft)
-                if len(previews) > len(samples):
-                    take.stopped = time.monotonic()
-                    rec.stop.set()
+                take.stopped = time.monotonic()
+                rec.stop.set()
                 return True
 
             def close(self):
                 pass
 
         def fake_open(name, callback):
-            for block in samples:
+            for block in blocks:
                 callback(block[:, None], len(block), None, SimpleNamespace(input_overflow=False))
             return Stream(), 16000
 
         with patch("capture._open", fake_open):
             last = rec.run(lambda: None, committed.append)
-        self.assertIsNone(rec.draft)
-        self.assertEqual(len(committed), 1)
-        self.assertEqual(pcm(committed[0]) + pcm(last), (np.concatenate(samples) * 32767).astype("<i2").tobytes())
-        return previews, last
-
-    def test_opt_in_and_replace_only_the_uncommitted_audio(self):
-        with patch("capture.Segments.draft", side_effect=AssertionError):
-            self.assertFalse(any(self.run_capture(False)[0]))
-        previews, last = self.run_capture(True)
-        self.assertEqual(previews[:2], [None, None])
-        self.assertIs(previews[2], previews[3])
-        self.assertEqual(previews[2][0], 0)
-        self.assertEqual(len(pcm(previews[2][1])), 1400 * 32)
-        self.assertEqual(len(pcm(previews[4][1])), 3000 * 32)
-        self.assertIsNone(previews[5])
-        self.assertEqual(previews[6], (1, last))
-
-    def test_no_draft_for_silence_or_oversized_input(self):
-        for samples in (silence(1800), tone(1600, .006), np.concatenate([silence(11000), tone(1400)])):
-            parts = Segments()
-            parts.feed(samples)
-            self.assertIsNone(parts.draft())
+        self.assertEqual([len(pcm(item)) // 32 for item in committed], [6170, 12350])
+        self.assertEqual(len(pcm(last)), 150 * 32)
+        self.assertEqual(b"".join(map(pcm, [*committed, last])), (np.concatenate(blocks) * 32767).astype("<i2").tobytes())
 
 
 class StopTiming(unittest.TestCase):

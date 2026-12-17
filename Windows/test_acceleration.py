@@ -46,24 +46,24 @@ class Acceleration(unittest.TestCase):
         for pipe in gpu, self.asr.pipe:
             pipe.send_bytes.assert_called_once_with(wav)
 
-    def test_interrupt_drains_draft_and_reuses_gpu(self):
+    def test_interrupt_drains_cancelled_segment_and_reuses_gpu(self):
         asr = self.asr
         asr.device = "cuda"
         asr.process = Mock()
         asr.interrupt = SimpleNamespace(value=0)
         asr.pipe = Mock()
-        asr.pipe.recv.side_effect = ["draft", "final"]
+        asr.pipe.recv.side_effect = ["abandoned", "next"]
         abort = threading.Event()
         asr.pipe.send_bytes.side_effect = lambda wav: abort.set()
-        self.assertEqual(asr.decode(b"w" * 100, abort, draft=True), ("", 0))
+        self.assertEqual(asr.decode(b"w" * 100, abort), ("", 0))
         self.assertTrue(asr.interrupt.value)
-        self.assertEqual(asr.decode(b"x" * 100, threading.Event())[0], "final")
+        self.assertEqual(asr.decode(b"x" * 100, threading.Event())[0], "next")
         self.assertFalse(asr.interrupt.value)
         asr.process.terminate.assert_not_called()
 
-    def test_cpu_drops_drafts(self):
+    def test_empty_final_marker_does_not_load_or_send_to_model(self):
         with patch.object(self.asr, "_start") as start:
-            self.assertEqual(self.asr.decode(b"w" * 100, threading.Event(), draft=True), ("", 0))
+            self.assertEqual(self.asr.decode(b"w" * 44, threading.Event()), ("", 0))
             start.assert_not_called()
 
     def test_offline_startup_verifies_only_pinned_files(self):

@@ -93,9 +93,9 @@ class Settings(QWidget):
         parent.addLayout(row(label(title), None, widget))
         return widget
 
-    def toggle(self, parent, key, title, description, *, default=False):
+    def toggle(self, parent, key, title, description):
         check = CheckBox(title)
-        check.setChecked(bool(self.config.get(key, default)))
+        check.setChecked(bool(self.config.get(key)))
         parent.addWidget(check)
         parent.addWidget(label(description, "subtle", True))
         self.values[key] = check.isChecked
@@ -237,9 +237,6 @@ class Settings(QWidget):
                             t("Adapt to chat, coding and email without translating.", "根据聊天、编程或邮件场景调整措辞。"))
         fast = self.toggle(box, "fast_path", t("Faster short phrases", "短句加速"),
                            t("In Natural mode, handle simple phrases locally.", "自然档下，在本机直接整理简单短句。"))
-        self.toggle(box, "live_preview", t("Live transcript preview", "实时显示识别草稿"),
-                    t("Show provisional words above the waveform. Only the final text is inserted.",
-                      "录音时在波形上方显示草稿，结束后只输入最终结果。"), default=True)
 
         def update():
             key = level.currentData()

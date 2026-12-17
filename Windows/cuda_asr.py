@@ -37,7 +37,9 @@ def verify(download=False):
 
 class GreedyGraph:
     """Replay the fixed single-token decoder. Audio prefill stays variable length."""
-    capacity = 640  # 12 s of audio, bounded hints, chat template and up to 256 output tokens
+    # 60 s × 13 audio tokens, bounded hints, template and up to 1128 generated
+    # tokens. Do not impose the small INT8 export's context on CUDA.
+    capacity = 2304
 
     def __init__(self, model):
         import torch
@@ -97,12 +99,12 @@ class Recognizer:
         parts = []
         hints = _hotwords(hotwords)
         with torch.inference_mode():
-            for chunk in _chunks(samples, chunk_duration):
+            for chunk in _chunks(samples, chunk_duration, max_seconds=60):
                 inputs = self.processor.apply_transcription_request(
                     audio=chunk, prompt=hints or None, return_tensors="pt"
                 ).to(device=self.model.device, dtype=self.model.dtype)
                 length = inputs["input_ids"].shape[1]
-                limit = min(256, max_tokens)
+                limit = min(max_tokens, max(64, int(len(chunk) / RATE * 18 + 48)))
                 if self.graph and length + limit <= self.graph.capacity:
                     tokens = self.graph.decode(inputs, limit, self.interrupt)
                 else:

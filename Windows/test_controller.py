@@ -12,7 +12,7 @@ from unittest.mock import patch, Mock
 
 import numpy as np
 import win32con as vk
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
 from backend import Take, join, limited
 from capture import Recorder, Segments
@@ -63,13 +63,12 @@ class Contracts(unittest.TestCase):
     def test_pause_and_tail(self):
         parts = Segments()
         parts.feed(np.full(83040, .1, dtype="float32"))
-        parts.feed(np.zeros(2400, dtype="float32"))
+        parts.feed(np.zeros(5440, dtype="float32"))
         self.assertFalse(parts.split)
         parts.feed(np.zeros(160, dtype="float32"))
         self.assertTrue(parts.split)
         with wave.open(io.BytesIO(parts.pop())) as wav:
-            # The next segment keeps a 50 ms lead-in from the pause.
-            self.assertEqual(wav.getparams()[:4], (1, 2, 16000, 84800))
+            self.assertEqual(wav.getparams()[:4], (1, 2, 16000, 88640))
         parts.feed(np.zeros(1600, dtype="float32"))
         parts.finish(store.DEFAULTS)
         parts.feed(np.zeros(640, dtype="float32"))
@@ -156,8 +155,7 @@ class Lifecycle(unittest.TestCase):
 
     def start_stream(self, device="cuda"):
         # Exercise Recorder and the real segmented capture path. Only the device
-        # callback and ASR worker are synthetic. A resolved target avoids races
-        # between UI Automation and the first, artificially fast ASR result.
+        # callback and ASR worker are synthetic.
         self.stream = None
 
         def fake_open(name, callback):
@@ -167,7 +165,6 @@ class Lifecycle(unittest.TestCase):
         self.enterContext(patch("capture._open", fake_open))
         self.enterContext(patch.object(Recorder, "run", self.capture_run))
         c = self.controller
-        self.preview = self.enterContext(patch.object(c.pill, "preview", wraps=c.pill.preview))
         c.cfg["tail_seconds"] = 0
         c.asr.device = device
         c.start()
@@ -178,132 +175,86 @@ class Lifecycle(unittest.TestCase):
         samples = np.full((16 * ms, 1), level, dtype="float32")
         self.stream(samples, len(samples), None, Mock(input_overflow=False))
 
-    def blocked_preview(self):
-        started, release = threading.Event(), threading.Event()
-        self.addCleanup(release.set)
-
-        def decode(wav, abort, *, draft=False):
-            if draft:
-                started.set()
-                # Simulate a worker which replies even after interruption.
-                release.wait(5)
-                return "obsolete", 300
-            return "final", 9
-
-        self.decode.side_effect = decode
-        self.feed(1500)
-        self.wait(started.is_set)
-        return self.controller.draft_abort, release
-
-    def test_preview_is_cumulative_without_delivery_or_persistence(self):
-        c = self.start_stream()
-        self.decode.side_effect = [("guess", 80), ("Good", 8), ("moon", 90), ("morning", 12)]
-        self.feed(1500)
-        self.wait(lambda: c.pill.draft.text() == "guess")
-        self.assertTrue(c.pill.draft.isVisible())
-        self.assertFalse(c.take.wavs or c.take.results)
-        self.feed(1000)
-        self.feed(250, 0)
-        self.wait(lambda: c.pill.draft.text() == "Good")
-        self.feed(1500)
-        self.wait(lambda: c.pill.draft.text() == "Good moon")
-        self.assertEqual(c.phase, "recording")
+    def check_one_finish(self, device):
+        # The first short pause used to split a sentence. Only the longer
+        # pause after 5.5 seconds should send a segment to the resident model.
+        c = self.start_stream(device)
+        self.decode.side_effect = [("嗯，明天下午三点，", 21), ("不对，四点见。", 15)]
+        self.feed(2500)
+        self.feed(270, 0)
+        self.feed(2600)
+        self.feed(390, 0)
+        self.wait(lambda: c.take.results and c.take.results[0].done())
+        self.app.processEvents()
         self.assertEqual(len(c.take.wavs), 1)
-        self.assertFalse(self.history() or Take.saved())
+        self.assertEqual(self.decode.call_count, 1)
+        self.assertEqual(c.phase, "recording")
+        self.assertFalse(self.history())
         self.target.context.assert_not_called()
         self.target.paste.assert_not_called()
         self.copy.assert_not_called()
+        self.assertFalse(any("明天" in widget.text() for widget in c.pill.findChildren(QLabel)))
+        self.feed(1600)
         c.action("toggle")
-        self.assertTrue(c.pill.draft.isHidden())
         self.wait(lambda: c.phase == "idle")
+        self.assertEqual(self.decode.call_count, 2)
         row, = self.history()
-        self.assertEqual((row["raw"], row["asr_ms"], row["audio_ms"]), ("Good morning", 20, 4250))
-        self.assertEqual(self.target.paste.call_count, 1)
-        self.assertEqual(self.target.paste.call_args.args[0], "Good morning")
-        self.assertEqual([call.kwargs.get("draft", False) for call in self.decode.call_args_list],
-                         [True, False, True, False])
+        self.assertEqual(row["raw"], "嗯，明天下午三点，不对，四点见。")
+        self.assertEqual(row["output"], "明天下午四点见。")
+        self.assertEqual(row["asr_ms"], 36)
+        self.target.context.assert_called_once()
+        self.target.paste.assert_called_once()
+        self.assertEqual(self.target.paste.call_args.args[0], row["output"])
 
-    def test_cpu_previews_only_completed_segments(self):
-        c = self.start_stream(device="cpu")
-        self.assertFalse(c.recorder.live)
-        self.feed(2500)
-        self.feed(250, 0)
-        self.wait(lambda: c.pill.draft.text() == "Good morning")
+    def test_gpu_keeps_intermediate_results_private_then_finishes_once(self):
+        self.check_one_finish("cuda")
+
+    def test_cpu_uses_same_segmentation_and_cleanup(self):
+        self.check_one_finish("cpu")
+
+    def test_short_pauses_do_not_create_independent_sentences(self):
+        c = self.start_stream()
+        for _ in range(2):
+            self.feed(1800)
+            self.feed(450, 0)
+        self.feed(500)
+        c.stop()
+        self.wait(lambda: c.phase == "idle")
         self.assertEqual(self.decode.call_count, 1)
-        self.assertFalse(self.decode.call_args.kwargs.get("draft"))
-        self.assertFalse(self.history())
-        self.target.paste.assert_not_called()
-        c.cancel()
+        self.assertEqual(self.history()[0]["audio_ms"], 5000)
 
-    def test_stop_preempts_preview_and_ignores_late_reply(self):
+    def test_cancel_after_background_recognition_discards_everything(self):
         c = self.start_stream()
-        abort, release = self.blocked_preview()
-        c.action("toggle")
-        self.assertTrue(abort.is_set())
-        self.assertFalse(c.take.cancelled.is_set())
-        release.set()
-        self.wait(lambda: c.phase == "idle")
-        self.preview.assert_not_called()
-        row, = self.history()
-        self.assertEqual((row["raw"], row["asr_ms"]), ("final", 9))
-
-    def test_pause_preempts_preview_and_displays_only_recognized_segment(self):
-        c = self.start_stream()
-        abort, release = self.blocked_preview()
-        self.feed(1000)
-        self.feed(250, 0)
-        self.wait(lambda: c.take.results)
-        self.assertTrue(abort.is_set())
-        release.set()
-        self.wait(lambda: c.pill.draft.text() == "final")
-        self.preview.assert_called_once_with("final")
-        self.assertFalse(self.history())
-        c.cancel()
-        self.assertEqual(c.pill.draft.text(), "")
-
-    def test_cancelled_preview_cannot_appear_in_next_take(self):
-        c = self.start_stream()
-        abort, release = self.blocked_preview()
+        self.feed(5200)
+        self.feed(400, 0)
+        self.wait(lambda: c.take.results and c.take.results[0].done())
         c.action("escape")
-        self.assertTrue(abort.is_set())
-        self.stream = None
-        c.start()
-        self.wait(lambda: self.stream and c.take.target.done())
-        release.set()
-        c.recognition.submit(lambda: None).result(timeout=3)
-        self.app.processEvents()
-        self.assertEqual(c.phase, "recording")
-        self.preview.assert_not_called()
         self.assertFalse(self.history() or Take.saved())
-        c.cancel()
-
-    def test_disable_preview_keeps_background_segments(self):
-        self.controller.cfg["live_preview"] = False
-        c = self.start_stream()
-        self.assertFalse(c.recorder.live)
-        self.feed(2500)
-        self.feed(250, 0)
-        self.wait(lambda: c.take.results and c.take.results[0].done())
-        self.app.processEvents()
-        self.preview.assert_not_called()
-        self.assertEqual(self.decode.call_count, 1)
-        c.cancel()
-
-    def test_missing_initial_field_hides_both_drafts_and_segments(self):
-        self.target.field = None
-        c = self.start_stream()
-        self.feed(1500)
-        self.wait(lambda: self.decode.called and c.draft_abort is None)
-        self.feed(1000)
-        self.feed(250, 0)
-        self.wait(lambda: c.take.results and c.take.results[0].done())
-        c.recognition.submit(lambda: None).result(timeout=3)
-        self.app.processEvents()
-        self.preview.assert_not_called()
-        self.assertFalse(c.pill.draft.isVisible())
-        self.assertFalse(self.history())
+        self.assertEqual(c.phase, "idle")
         self.target.paste.assert_not_called()
-        c.cancel()
+        self.copy.assert_not_called()
+
+    def test_verbatim_keeps_original_after_joining(self):
+        c = self.controller
+        c.setting("polish_level", "raw")
+        self.decode.side_effect = [("嗯，明天下午三点，", 8), ("不对，四点见。", 12)]
+        c.start()
+        c.stop()
+        self.wait(lambda: c.phase == "idle")
+        row, = self.history()
+        self.assertEqual(row["raw"], row["output"])
+        self.assertEqual(row["status"], "raw")
+
+    def test_concise_uses_original_shared_policy_once(self):
+        c = self.controller
+        c.setting("polish_level", "concise")
+        self.decode.side_effect = [("我想问一下，", 8), ("明天能开会吗？", 12)]
+        c.start()
+        c.stop()
+        self.wait(lambda: c.phase == "idle")
+        row, = self.history()
+        self.assertEqual(row["output"], "请问，明天能开会吗？")
+        self.target.paste.assert_called_once()
 
     def test_shortcut_hook_passes_through_chords_and_filters_repeats(self):
         # Feed simulated structures directly to the callback. Nothing is installed.

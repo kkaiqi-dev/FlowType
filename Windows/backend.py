@@ -67,8 +67,8 @@ class ASR:
             if cancelled and cancelled.is_set():
                 if self.device != "cuda":
                     break
-                # Stop at the next generated token, then drain the reply so
-                # the resident model can immediately handle the final audio.
+                # On cancellation drain the reply so the GPU model can
+                # handle the next dictation without another cold start.
                 self.interrupt.value = 1
                 deadline = min(deadline, time.monotonic() + 2)
             if self.pipe.poll(.015 if self.device == "cuda" else .1):
@@ -111,12 +111,10 @@ class ASR:
             if not child.closed:
                 child.close()
 
-    def decode(self, wav, cancelled, *, draft=False):
+    def decode(self, wav, cancelled):
         start = time.monotonic()
         for attempt in range(2):
             if self.closing.is_set() or cancelled.is_set() or len(wav) <= 44:
-                return "", 0
-            if draft and (attempt or self.device != "cuda" or not self.process.is_alive()):
                 return "", 0
             try:
                 self.warm()
