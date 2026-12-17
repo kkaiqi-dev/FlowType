@@ -10,6 +10,41 @@ import win32con as key
 import win32gui
 
 
+_memory = ct.WinDLL("kernel32", use_last_error=True)
+_memory.GlobalAlloc.argtypes = [ct.c_uint, ct.c_size_t]
+_memory.GlobalAlloc.restype = ct.c_void_p
+_memory.GlobalLock.argtypes = [ct.c_void_p]
+_memory.GlobalLock.restype = ct.c_void_p
+_memory.GlobalUnlock.argtypes = [ct.c_void_p]
+_memory.GlobalFree.argtypes = [ct.c_void_p]
+_memory.GlobalFree.restype = ct.c_void_p
+
+
+def _set_bytes(fmt, data):
+    """Supply a real movable HGLOBAL even when the payload looks like a number.
+
+    pywin32 312 tries converting bytes such as b"1" into an integer handle
+    before considering the buffer protocol. A bogus handle can crash Windows'
+    clipboard code, beyond the reach of Python exception handling.
+    """
+    handle = _memory.GlobalAlloc(0x0042, max(1, len(data)))  # GMEM_MOVEABLE | GMEM_ZEROINIT
+    if not handle:
+        raise ct.WinError(ct.get_last_error())
+    try:
+        ptr = _memory.GlobalLock(handle)
+        if not ptr:
+            raise ct.WinError(ct.get_last_error())
+        try:
+            ct.memmove(ptr, data, len(data))
+        finally:
+            _memory.GlobalUnlock(handle)
+        board.SetClipboardData(fmt, handle)
+        handle = None  # Ownership transferred to Windows.
+    finally:
+        if handle:
+            _memory.GlobalFree(handle)
+
+
 @contextmanager
 def _open():
     # EmptyClipboard with a null owner can make SetClipboardData fail.
@@ -74,8 +109,8 @@ def _snapshot():
 def _put_back(items):
     board.EmptyClipboard()
     for fmt, data in items.items():
-        with suppress(pywintypes.error):
-            board.SetClipboardData(fmt, data)
+        with suppress(pywintypes.error, OSError):
+            _set_bytes(fmt, data)
 
 
 class StagedText:
@@ -87,8 +122,8 @@ class StagedText:
             try:
                 board.SetClipboardText(windows_text(text), key.CF_UNICODETEXT)
                 for flag in ("CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"):
-                    board.SetClipboardData(board.RegisterClipboardFormat(flag), bytes(4))
-                board.SetClipboardData(self.marker, b"1")
+                    _set_bytes(board.RegisterClipboardFormat(flag), bytes(4))
+                _set_bytes(self.marker, b"FlowType\0")
             except Exception:
                 _put_back(self.items)
                 raise

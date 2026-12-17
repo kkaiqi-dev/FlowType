@@ -1,4 +1,5 @@
 """Tests with a hidden, owned edit control and synthetic data only."""
+import ctypes as ct
 from concurrent.futures import Future
 from dataclasses import replace
 from pathlib import PureWindowsPath
@@ -109,13 +110,49 @@ class TargetTests(TestCase):
             send.assert_not_called()
 
     def test_new_copy_wins(self):
-        with (patch.object(clipboard, "_open"), patch.object(clipboard, "board") as board,
+        with (patch.object(clipboard, "_open"), patch.object(clipboard, "_set_bytes"),
+              patch.object(clipboard, "board") as board,
               patch.object(clipboard, "_snapshot", return_value={13: b"old"})):
             board.GetClipboardSequenceNumber.return_value = 10
             staged = clipboard.StagedText("Test")
             board.GetClipboardSequenceNumber.return_value = 11
             staged.restore()
             board.EmptyClipboard.assert_called_once()
+
+    def test_numeric_buffers_use_real_handles_during_staging_and_restore(self):
+        # Exercise the actual Windows allocator but never open the user's clipboard.
+        original = {49155: b"1", 49156: b"201920", 13: "测试\0".encode("utf-16-le")}
+        received = {}
+        memory = clipboard._memory
+
+        def receive(fmt, handle):
+            self.assertIsInstance(handle, int)
+            self.assertGreater(handle, 1)
+            self.addCleanup(memory.GlobalFree, handle)
+            ptr = memory.GlobalLock(handle)
+            self.assertTrue(ptr)
+            try:
+                size = len(original[fmt]) if fmt in original else 4
+                received[fmt] = ct.string_at(ptr, size)
+            finally:
+                memory.GlobalUnlock(handle)
+
+        with (patch.object(clipboard, "_open"), patch.object(clipboard, "board") as board,
+              patch.object(clipboard, "_snapshot", return_value=original)):
+            board.RegisterClipboardFormat.side_effect = [49152, 49153, 49154]
+            board.SetClipboardData.side_effect = receive
+            staged = clipboard.StagedText("Test")
+            staged.restore()
+        self.assertEqual(received, {49152: b"Flow", 49153: bytes(4), 49154: bytes(4), **original})
+
+    def test_failed_transfer_releases_the_allocation(self):
+        memory = clipboard._memory
+        with (patch.object(clipboard, "board") as board,
+              patch.object(memory, "GlobalFree", wraps=memory.GlobalFree) as free):
+            board.SetClipboardData.side_effect = OSError("Unavailable")
+            with self.assertRaises(OSError):
+                clipboard._set_bytes(49152, b"1")
+            free.assert_called_once_with(board.SetClipboardData.call_args.args[1])
 
     def test_chat_ocr_opt_in_and_timing(self):
         target = t.Target(FIELD)
