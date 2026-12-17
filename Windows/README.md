@@ -1,0 +1,67 @@
+# FlowType for Windows
+
+**English** · [简体中文](README.zh-CN.md) · [FlowType 1.3 features](../README.md)
+
+The x64 preview runs in the notification area on Windows 10 and 11. It uses the same local cleanup, rewrite validation, vocabulary, SQLite history and weekly learning code as the Mac app. Speech recognition runs on the CPU. No API key, GPU or separate server is needed for dictation.
+
+## Install
+
+1. Download the whole source tree or clone the branch, then extract it to a writable folder. Keep the Windows, Service and Scripts folders together.
+2. Double-click **Windows\Install.cmd** as your regular user. The installer uses uv if available, otherwise downloads a pinned, SHA-256 checked copy. It creates a Python 3.12 environment, installs locked dependencies, verifies model files and creates a Start menu shortcut. Allow several GB of space, including about 2.4 GB for speech weights. First installation requires Internet access.
+3. Wait for **Ready to dictate**. In Windows microphone privacy settings, allow desktop apps to access the microphone. Open a blank Notepad document and put the cursor in it. Tap **Right Ctrl**, wait for the waveform, say “明天下午和 Alex review 一下 API”, then tap **Right Ctrl** again. Check the actual insertion, lack of a Return and release of the microphone. Closing the window keeps the tray running.
+
+For a Git checkout, the equivalent command from the repository root is
+
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Windows\install.ps1
+~~~
+
+This policy applies only to the installer process. If Windows blocks an unsigned Internet download, use a trusted Git checkout and follow your organization's PowerShell policy. Run the same command after quitting from the tray to update. Existing data and keys remain in place.
+
+| Optional switch | Effect |
+| --- | --- |
+| -Login | Also create a Startup shortcut for background launch at sign-in |
+| -LocalText | Add the optional offline Qwen3 text worker and about 1.84 GB of weights |
+| -NoStart | Install without launching |
+| -NoShortcuts | Skip shortcut creation, including Startup |
+
+## Use
+
+| Action | Shortcut |
+| --- | --- |
+| Start or finish | Tap Right Ctrl, or choose F8 under Settings → General |
+| Translate into English | Left Shift + trigger, then tap the trigger again |
+| Push to talk | Choose Tap or hold, hold for 320 ms and release to finish |
+| Cancel or finish | Esc or × to cancel, ✓ to finish |
+| Paste last result | Ctrl + Alt + V using left Alt |
+| Home, History, Dictionary | Ctrl + 1, 2, 3 |
+| Settings, search, add terms | Ctrl + comma, Ctrl + F, Ctrl + N |
+
+In tap mode a press longer than 600 ms is ignored when starting. Key combinations, clicks and scrolling cancel a pending tap. Sleep and session lock cancel recording. Pick F8 if a keyboard layout intercepts Ctrl + Shift. The tray menu also starts and stops dictation, copies recent results, retries saved recordings and switches UI language. The waveform stays above the editor without taking focus.
+
+- **Audio** selects the input, cue volume and optional speaker muting. A missing input falls back to the default. Restart the app if a newly connected device is missing. The first and last audio frames control the start and stop cues. Cancel skips the stop cue.
+- **Speech & polish** offers Verbatim, Natural and Concise, app style, fast short phrases, stop timing, provider and optional chat OCR. The default tail is up to 300 ms with 50 ms of silence. After 5.5 seconds, a 350 ms pause starts transcription in the background. Ordered segments get one rewrite.
+- **History** searches original, inserted and observed text. **Home** shows 25 weeks of activity and median latency for the last 100 confirmed insertions. **Dictionary** supports quoted UTF-8 CSV and pinning recent terms. The **Personalization** report runs locally at 03:15 while the tray is running and catches up on the next launch. You can run it on demand. It reviews the last seven days without deleting older history.
+- **Translation** requires a configured text model. For local use, install with -LocalText, choose Local Qwen3 and save. Allow warm-up time and a longer CPU timeout. Local inference can be slow or produce awkward translations. Alternatively, configure DeepSeek, Gemini or an OpenAI-compatible provider. Unavailable or rejected rewrites fall back to local cleanup. Failed translations keep the original text.
+
+## Delivery and privacy
+
+FlowType rechecks the foreground window, executable, focused control, password metadata and available selection before delivery. Native edit controls support direct, undoable replacement. Other eligible targets receive Ctrl + V with clipboard restoration after about 180 ms unless you copied something else. FlowType never presses Return. Focus changes, protected fields and missing metadata normally leave the result on the clipboard. If the clipboard is busy or contains unsupported formats, copy the result from History.
+
+Some chat apps hide fields. **Paste targets** can allow an unverified paste to a chosen executable in a matching window. Line breaks can execute commands in terminals. Unconfirmed actions never count as measured insertions. Only the latest verified field can supply corrections, sampled at 6 and 18 seconds and on Return for up to 120 seconds. Fast sends, slow UI Automation providers and inaccessible editors can prevent observation.
+
+Speech uses a private child process with a resident [Qwen3-ASR-1.7B INT8 model](https://huggingface.co/thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8) and sherpa-onnx. The export has a smaller context than MLX. Hints prioritize recent entries within 128 UTF-8 bytes, and long speech is split near quiet points at up to 12 seconds. The optional [Qwen3-1.7B GGUF](https://huggingface.co/Qwen/Qwen3-1.7B-GGUF) runs via llama.cpp over a private pipe. Neither worker opens a listening port. Recognition, latency and punctuation may differ from the Mac build.
+
+Audio stays local. Enabling cloud processing may send transcripts, app and window names, nearby text, recent results, terms and learned preferences to the chosen provider. Charges may apply. Opt-in chat recognition uses local RapidOCR for WeChat, WeCom, Lark, Feishu and Slack with cloud polishing. Only matching terms can reach the provider. Images stay in memory. Zero OCR lines disables it.
+
+Keep **%LOCALAPPDATA%\FlowType** private. It contains config.json, plaintext provider keys in keys.json protected by Windows account permissions, memory.json, history.sqlite3, status.json and model files. If recognition repeatedly fails, pending\ can contain WAVs and translation flags. A successful retry copies text and removes the saved recording. Cloud failures alone never save audio. Quit from the tray and remove the FlowType shortcuts in shell:startup and the Start menu to disable launch while retaining data.
+
+## Verify from the repository root
+
+~~~powershell
+.\Windows\doctor.ps1
+.\Windows\test.ps1
+.\Windows\check-asr.ps1
+~~~
+
+Doctor checks dependencies, model digests and running state. Exit 2 means the files passed but the app, model or shortcut is not ready. Tests use synthetic data, an offscreen UI and a private hidden edit control. The speech check generates temporary WAVs with installed US English and Mandarin SAPI voices. It prints transcripts for comparison and skips missing voices. Neither test opens the microphone. For a development environment, pass -Python with the Python 3.12 executable to either test script. Install dependencies with uv pip sync Windows/requirements.lock. Run Windows/main.py to launch from source. FLOWTYPE_HOME overrides the data root for isolated development.
