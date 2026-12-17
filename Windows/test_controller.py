@@ -12,7 +12,7 @@ from unittest.mock import patch, Mock
 
 import numpy as np
 import win32con as vk
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QSystemTrayIcon
 
 from backend import Take, join, limited
 from capture import Recorder, Segments
@@ -152,6 +152,46 @@ class Lifecycle(unittest.TestCase):
     def history(self):
         with store.db() as db:
             return [dict(row) for row in db.execute("SELECT * FROM history")]
+
+    def test_waveform_click_opens_menu_then_home(self):
+        c = self.controller
+        self.addCleanup(c.hub.close)
+        self.addCleanup(c.menu.hide)
+        self.assertIs(c.tray.contextMenu(), c.menu)
+        c.tray.activated.emit(QSystemTrayIcon.Trigger)
+        self.assertTrue(c.menu.isVisible())
+        self.assertFalse(c.hub.isVisible())
+        first = c.menu.actions()[0]
+        self.assertEqual(first.text(), c.t("Open FlowType", "打开 FlowType"))
+        c.tray.activated.emit(QSystemTrayIcon.DoubleClick)
+        self.assertIs(c.menu.actions()[0], first)
+        c.menu.hide()
+        first.trigger()
+        self.wait(c.hub.isVisible)
+        self.assertEqual(c.hub.page, "home")
+        self.assertTrue(c.hub.pool.waitForDone(5000))
+        c.hub.close()
+        c.tray.activated.emit(QSystemTrayIcon.Trigger)
+        self.assertTrue(c.menu.isVisible())
+        c.menu.hide()
+        c.menu.actions()[0].trigger()
+        self.wait(c.hub.isVisible)
+        self.assertTrue(c.hub.pool.waitForDone(5000))
+        self.assertIsNone(c.take)
+
+    def test_open_from_tray_restores_minimized_settings_draft(self):
+        c = self.controller
+        self.addCleanup(c.hub.close)
+        self.enterContext(patch("capture.microphones", return_value=[]))
+        c.hub.open_page("settings")
+        c.hub.editor.quick.setText("Test word")
+        c.hub.showMinimized()
+        c.populate()
+        c.menu.actions()[0].trigger()
+        self.wait(lambda: not c.hub.isMinimized())
+        self.assertTrue(c.hub.isVisible())
+        self.assertEqual(c.hub.editor.quick.text(), "Test word")
+        self.assertEqual(store.settings()["vocabulary"], [])
 
     def start_stream(self, device="cuda"):
         # Exercise Recorder and the real segmented capture path. Only the device

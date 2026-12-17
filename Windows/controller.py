@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 import regex
 import win32gui
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
+from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 import storage as store
@@ -16,7 +17,7 @@ from backend import ASR, Backend, Take, join
 from capture import Recorder, cue
 from hotkeys import Hotkeys, PowerEvents
 from hub import Hub
-from hub_widgets import is_chinese, trigger_name
+from hub_widgets import ensure_visible, is_chinese, trigger_name
 from hud import Pill, icon
 from target import Target, copy_text
 
@@ -420,8 +421,11 @@ class Controller(QObject):
             self.note("No recent transcripts", "暂无转写")
 
     def activate(self, reason):
-        if reason == QSystemTrayIcon.Trigger:
-            self.hub.open_page()
+        # Match the Mac waveform menu. Qt already handles right-click via
+        # setContextMenu. A following double-click must not rebuild a live menu.
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) and not self.menu.isVisible():
+            self.menu.popup(QCursor.pos())
+            ensure_visible(self.menu)
 
     def setting(self, key, value):
         cfg = store.settings()
@@ -443,7 +447,7 @@ class Controller(QObject):
                 action.setEnabled(False)
             return action
 
-        item(t("Open FlowType", "打开 FlowType"), self.hub.open_page)
+        item(t("Open FlowType", "打开 FlowType"), lambda: self.hub.reopen(home=True))
         if self.ready and self.asr.device:
             if self.asr.device == "cuda":
                 item(t("Speech recognition · NVIDIA CUDA", "语音识别 · NVIDIA CUDA"))

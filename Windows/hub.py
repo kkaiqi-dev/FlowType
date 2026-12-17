@@ -14,7 +14,8 @@ import storage as store
 from hud import icon
 from hub_settings import Settings
 from hub_widgets import (
-    TranscriptText, button, column, combo, is_chinese, label, panel, row, scroller, stylesheet, trigger_name,
+    TranscriptText, button, column, combo, ensure_visible, is_chinese, label, panel, row, scroller,
+    stylesheet, trigger_name,
 )
 
 
@@ -205,12 +206,24 @@ class Hub(QMainWindow):
         self.status.setText(state)
         self.dot.setStyleSheet("color: " + ("#e05b4d" if recording else "#25b583" if ready else "#efa335"))
 
+    def present(self):
+        self.showNormal() if self.isMinimized() else self.show()
+        ensure_visible(self)
+        self.raise_()
+        self.activateWindow()
+
+    def reopen(self, *, home=False):
+        # Re-launch keeps the current page. The tray opens Home unless the
+        # user is editing preferences, just like the Mac status menu.
+        if self.centralWidget() is None or (home and not self.editor):
+            self.open_page()
+        else:
+            self.present()
+
     def open_page(self, name="home"):
         if self.editor and name == "settings":
             # Reopening settings from the tray should preserve the current draft.
-            self.showNormal() if self.isMinimized() else self.show()
-            self.raise_()
-            self.activateWindow()
+            self.present()
             return
         self.timer.stop()
         self.pool.clear()
@@ -280,9 +293,7 @@ class Hub(QMainWindow):
         else:
             self.collection()
         self.set_status(self.ready, self.recording)
-        self.showNormal() if self.isMinimized() else self.show()
-        self.raise_()
-        self.activateWindow()
+        self.present()
 
     def saved(self):
         self.changed.emit()

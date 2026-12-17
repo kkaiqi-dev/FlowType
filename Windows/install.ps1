@@ -101,7 +101,8 @@ try {
     }
     Write-Host "Installed FlowType in $root. Use Right Ctrl to start and stop."
     if (!$NoStart) {
-        Start-Process -FilePath $pythonw -ArgumentList $entry -WorkingDirectory $dest -WindowStyle Hidden
+        # pythonw has no console. The interactive first run should show the hub.
+        Start-Process -FilePath $pythonw -ArgumentList $entry -WorkingDirectory $dest -WindowStyle Normal
     }
 } finally {
     $env:FLOWTYPE_HOME = $previous

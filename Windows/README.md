@@ -35,6 +35,8 @@ The private speech process checks for at least 4.5 GiB of free GPU memory at sta
 
 ## Use
 
+Click the waveform icon in the notification area and choose **Open FlowType** at the top of the menu. If the icon is hidden, click the arrow by the clock first. Right-clicking opens the same menu. Launch FlowType again from Start to bring the window forward directly. Closing it leaves dictation running.
+
 | Action | Shortcut |
 | --- | --- |
 | Start or finish | Tap Right Ctrl, or choose F8 under Settings → General |

@@ -5,11 +5,13 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+import win32con
 from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton, QTextEdit
 
 import library
 import storage as store
 from hub import ActivityMap, Hub
+from hub_widgets import ensure_visible
 from hub_settings import Settings
 
 
@@ -111,6 +113,22 @@ class HubTests(TestCase):
         editor.key.setText("synthetic")
         editor.save()
         self.assertEqual(store.key_for(store.settings()), "synthetic")
+
+    def test_recover_native_window_only_when_qt_requested_visibility(self):
+        hub = Hub()
+        self.addCleanup(hub.close)
+        with (patch("hub_widgets.QGuiApplication") as gui,
+              patch("hub_widgets.win32gui") as native):
+            gui.platformName.return_value = "windows"
+            native.IsWindowVisible.return_value = False
+            ensure_visible(hub)
+            native.ShowWindow.assert_not_called()
+            hub.show()
+            ensure_visible(hub)
+            native.ShowWindow.assert_called_once_with(int(hub.winId()), win32con.SW_SHOW)
+            native.IsWindowVisible.return_value = True
+            ensure_visible(hub)
+            native.ShowWindow.assert_called_once()
 
     def test_local_timeout_defaults_and_preservation(self):
         editor = Settings(store.settings(), False)

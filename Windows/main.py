@@ -43,7 +43,7 @@ def main():
         if client:
             client.disconnectFromServer()
             client.deleteLater()
-            controller.hub.open_page()
+            controller.hub.reopen()
 
     signal.newConnection.connect(reopen)
     signal.listen(name)

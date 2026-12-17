@@ -1,9 +1,20 @@
 """Shared, window-local Qt presentation for the Windows library and preferences."""
+import win32con
+import win32gui
 from PySide6.QtCore import QLocale, Qt
-from PySide6.QtGui import QPainter, QPen
+from PySide6.QtGui import QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QTextEdit, QVBoxLayout, QWidget,
 )
+
+
+def ensure_visible(widget):
+    # A launcher can request SW_HIDE for the first native ShowWindow call.
+    # Qt still marks the widget visible, so repeating QWidget.show() won't help.
+    if widget.isVisible() and QGuiApplication.platformName() == "windows":
+        hwnd = int(widget.winId())
+        if not win32gui.IsWindowVisible(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
 
 
 def is_chinese(config):
