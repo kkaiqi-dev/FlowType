@@ -2,12 +2,12 @@
 
 **English** · [简体中文](README.zh-CN.md) · [FlowType 1.3 features](../README.md)
 
-The x64 preview runs in the notification area on Windows 10 and 11. It uses the same local cleanup, rewrite validation, vocabulary, SQLite history and weekly learning code as the Mac app. Dictation runs locally on CPU by default, with optional NVIDIA acceleration. No API key or separate server is needed.
+The x64 preview runs in the notification area on Windows 10 and 11. It uses the same local cleanup, rewrite validation, vocabulary, SQLite history and weekly learning code as the Mac app. Dictation runs locally. The installer automatically selects NVIDIA acceleration on compatible PCs and CPU recognition elsewhere. No API key or separate server is needed.
 
 ## Install
 
 1. Download the whole source tree or clone the branch, then extract it to a writable folder. Keep the Windows, Service and Scripts folders together.
-2. Double-click **Windows\Install.cmd** as your regular user. The installer uses uv if available, otherwise downloads a pinned, SHA-256 checked copy. It creates a Python 3.12 environment, installs locked dependencies, verifies model files and creates a Start menu shortcut. Allow several GB of space, including about 2.4 GB for speech weights. First installation requires Internet access.
+2. Double-click **Windows\Install.cmd** as your regular user. The installer uses uv if available, otherwise downloads a pinned, SHA-256 checked copy. It creates a Python 3.12 environment, installs locked dependencies, verifies model files and creates a Start menu shortcut. The first install needs Internet access and several GB of disk space, including about 2.4 GB for the CPU speech model. [NVIDIA acceleration](#nvidia-acceleration) adds about 6.9 GB of downloads.
 3. Wait for **Ready to dictate**. In Windows microphone privacy settings, allow desktop apps to access the microphone. Open a blank Notepad document and put the cursor in it. Tap **Right Ctrl**, wait for the waveform, say “明天下午和 Alex review 一下 API”, then tap **Right Ctrl** again. Check the actual insertion, lack of a Return and release of the microphone. Closing the window keeps the tray running.
 
 For a Git checkout, the equivalent command from the repository root is
@@ -21,17 +21,22 @@ This policy applies only to the installer process. If Windows blocks an unsigned
 | Optional switch | Effect |
 | --- | --- |
 | -Login | Also create a Startup shortcut for background launch at sign-in |
-| -Cuda | Install the NVIDIA speech backend alongside the CPU fallback |
-| -Cpu | Return to CPU-only inference, retaining the downloaded GPU weights |
+| -Auto | Clear a saved CPU or CUDA preference and detect hardware again |
+| -Cuda | Force CUDA installation with CPU fallback and remember this choice |
+| -Cpu | Force CPU-only recognition and remember this choice. Keep downloaded GPU weights |
 | -LocalText | Add the optional offline Qwen3 text worker and about 1.84 GB of weights |
 | -NoStart | Install without launching |
 | -NoShortcuts | Skip shortcut creation, including Startup |
 
 ### NVIDIA acceleration
 
-Quit FlowType from the tray and run `Windows\Install.cmd -Cuda` from the repository root. Setup downloads the [Qwen3-ASR-1.7B weights](https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf) (4.1 GB) and PyTorch for CUDA 12.8 (2.8 GB download). Allow additional space for unpacking. Use a compatible x64 NVIDIA driver. Setup leaves drivers unchanged. Updates remember this choice.
+By default, `Windows\Install.cmd` checks the default GPU visible to CUDA on every run, including updates. NVIDIA acceleration requires a supported GPU architecture, at least **4.5 GiB of total GPU memory** and a driver that supports CUDA 12.8 or later. If detection fails or no compatible GPU is available, including on PCs with only integrated or AMD graphics, setup installs CPU recognition only.
 
-The private speech process checks for at least 4.5 GiB of free GPU memory at startup and keeps the model resident by default. Check the tray menu for **NVIDIA CUDA**. If loading or inference fails, the process restarts on CPU and retries the affected segment. Restart FlowType to try the GPU again. The optional local text model still runs on CPU.
+CUDA setup keeps the CPU model as a fallback and downloads the [Qwen3-ASR-1.7B weights](https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf) (4.1 GB) and PyTorch for CUDA 12.8 (2.8 GB). Allow extra space for unpacking. Setup leaves drivers unchanged. In automatic mode, if the GPU packages or model fail to install, setup continues with CPU recognition.
+
+To override detection, run `.\Windows\Install.cmd -Cpu` or `.\Windows\Install.cmd -Cuda` from the repository root. Setup remembers your choice for updates. Run `.\Windows\Install.cmd -Auto` to restore automatic detection. If an older installation has only a `cuda.enabled` marker, the next update checks the hardware again.
+
+At startup, FlowType checks for at least **4.5 GiB of free GPU memory** before loading the model and keeps it resident by default. Check the tray menu for **NVIDIA CUDA**. If loading or inference fails, the process restarts on CPU and retries the affected segment. Restart FlowType to try the GPU again. The optional local text model still runs on CPU.
 
 Under **Settings → Speech & polish → Dictation → GPU sleep**, choose **Never** (default), **5 minutes**, **10 minutes**, **20 minutes**, **30 minutes** or **1 hour**, then save. This setting applies only to NVIDIA GPU recognition. After the selected idle period, FlowType moves the speech model to system memory, freeing most of the GPU memory it used. The model stays awake during recording and recognition.
 

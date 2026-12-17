@@ -1,9 +1,11 @@
 # Per-user installer. Keeps config, keys, vocabulary, pending audio and history on updates.
 [CmdletBinding()]
 param([switch]$LocalText, [switch]$NoStart, [switch]$NoShortcuts, [switch]$Login,
-      [switch]$Cuda, [switch]$Cpu)
+      [switch]$Cuda, [switch]$Cpu, [switch]$Auto)
 $ErrorActionPreference = 'Stop'
-if ($Cuda -and $Cpu) { throw 'Choose either -Cuda or -Cpu.' }
+if (($Cuda -and $Cpu) -or ($Auto -and ($Cuda -or $Cpu))) {
+    throw 'Choose only one of -Auto, -Cuda or -Cpu.'
+}
 if (-not [Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
     throw 'Use 64-bit PowerShell on x64 Windows.'
 }
@@ -41,30 +43,65 @@ if (!$uv) {
         Remove-Item -LiteralPath $zip
     }
 }
-function Install-Runtime {
-    param([string]$Folder, [string[]]$Lockfiles)
+function Initialize-Runtime {
+    param([string]$Folder)
     $exe = Join-Path $Folder 'Scripts\python.exe'
     if (!(Test-Path -LiteralPath $exe)) {
         Invoke-Checked $uv @('venv', '--no-project', '--python', '3.12', $Folder)
     }
+}
+function Sync-Runtime {
+    param([string]$Folder, [string[]]$Lockfiles)
+    $exe = Join-Path $Folder 'Scripts\python.exe'
     Invoke-Checked $uv (@('pip', 'sync', '--python', $exe, '--only-binary', ':all:') + $Lockfiles)
 }
 $previous = $env:FLOWTYPE_HOME
 $env:FLOWTYPE_HOME = $root
 try {
-    $enabled = Join-Path $root 'cuda.enabled'
-    $useCuda = $Cuda -or (!$Cpu -and (Test-Path -LiteralPath $enabled -PathType Leaf))
-    $packages = @("$PSScriptRoot\requirements.lock")
-    if ($useCuda) { $packages += "$PSScriptRoot\requirements-cuda.txt" }
-    Install-Runtime "$root\venv" $packages
-    Invoke-Checked $python @('-X', 'utf8', "$PSScriptRoot\recognizer.py", '--download')
-    if ($useCuda) {
-        Invoke-Checked $python @('-X', 'utf8', "$PSScriptRoot\cuda_asr.py", '--download')
+    # Keep manual overrides separate from the backend that actually installed.
+    $preference = Join-Path $root 'backend.preference'
+    $mode = 'auto'
+    if ($Cpu) { $mode = 'cpu' }
+    elseif ($Cuda) { $mode = 'cuda' }
+    elseif (!$Auto -and (Test-Path -LiteralPath $preference -PathType Leaf)) {
+        $saved = Get-Content -LiteralPath $preference -TotalCount 1
+        if ($saved -in 'cpu', 'cuda') { $mode = $saved }
     }
+    Initialize-Runtime "$root\venv"
+    $useCuda = $mode -eq 'cuda'
+    if ($mode -eq 'auto') {
+        Write-Host 'Checking for a compatible NVIDIA GPU...'
+        try {
+            # Run before downloading PyTorch. Only a successful probe opts in.
+            & $python -I -S "$PSScriptRoot\gpu_probe.py"
+            $useCuda = $LASTEXITCODE -eq 0
+        } catch {
+            Write-Warning 'GPU detection failed. Continuing with CPU recognition.'
+        }
+    }
+    $base = "$PSScriptRoot\requirements.lock"
+    if ($useCuda) {
+        Write-Host 'Installing NVIDIA CUDA with CPU fallback (about 6.9 GB extra on first install).'
+        try {
+            Sync-Runtime "$root\venv" @($base, "$PSScriptRoot\requirements-cuda.txt")
+            Invoke-Checked $python @('-X', 'utf8', "$PSScriptRoot\cuda_asr.py", '--download')
+        } catch {
+            if ($mode -ne 'auto') { throw }
+            Write-Warning 'NVIDIA setup failed. Switching to CPU. Run Install.cmd again to retry.'
+            $useCuda = $false
+        }
+    }
+    if (!$useCuda) {
+        Write-Host 'Installing CPU speech recognition.'
+        Sync-Runtime "$root\venv" @($base)
+    }
+    # Both backends need a working offline CPU model. Never suppress its errors.
+    Invoke-Checked $python @('-X', 'utf8', "$PSScriptRoot\recognizer.py", '--download')
     if ($LocalText) {
         $optional = Join-Path $root 'local-model'
         $null = New-Item -ItemType Directory -Force -Path $optional
-        Install-Runtime "$optional\venv" "$PSScriptRoot\requirements-text.txt"
+        Initialize-Runtime "$optional\venv"
+        Sync-Runtime "$optional\venv" "$PSScriptRoot\requirements-text.txt"
         Push-Location -LiteralPath $optional
         try {
             Invoke-Checked "$optional\venv\Scripts\python.exe" @('-X', 'utf8', "$PSScriptRoot\text_model.py", '--download')
@@ -80,10 +117,16 @@ try {
     }
     Invoke-Checked $python @('-X', 'utf8', "$dest\Service\storage.py")
     Invoke-Checked $python @('-X', 'utf8', "$dest\Windows\main.py", '--icon', "$root\FlowType.ico")
+    $enabled = Join-Path $root 'cuda.enabled'
     if ($useCuda) {
         $null = New-Item -ItemType File -Path $enabled -Force
-    } elseif ($Cpu -and (Test-Path -LiteralPath $enabled -PathType Leaf)) {
+    } elseif (Test-Path -LiteralPath $enabled -PathType Leaf) {
         Remove-Item -LiteralPath $enabled
+    }
+    if ($Cpu -or $Cuda) {
+        Set-Content -LiteralPath $preference -Value $mode -Encoding ASCII
+    } elseif ($Auto -and (Test-Path -LiteralPath $preference -PathType Leaf)) {
+        Remove-Item -LiteralPath $preference
     }
     $entry = '-X utf8 "' + $dest + '\Windows\main.py"'
     if (!$NoShortcuts) {
