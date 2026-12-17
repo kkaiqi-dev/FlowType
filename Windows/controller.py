@@ -506,6 +506,9 @@ class Controller(QObject):
         if self.closed:
             return
         self.closed = True
+        # A queued edit check can run after shutdown if Qt keeps processing
+        # events. Retire its target before shutting down the input executor.
+        self.watch = None
         self.timer.stop()
         self.keys.close()
         if self.power:

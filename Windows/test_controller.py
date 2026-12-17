@@ -205,6 +205,12 @@ class Lifecycle(unittest.TestCase):
         self.target.context.assert_called_once()
         self.target.paste.assert_called_once()
         self.assertEqual(self.target.paste.call_args.args[0], row["output"])
+        scheduled = c.watch
+        self.assertIsNotNone(scheduled)
+        c.close()
+        c.observe(scheduled)
+        self.assertIsNone(c.watch)
+        self.target.observe.assert_not_called()
 
     def test_gpu_keeps_intermediate_results_private_then_finishes_once(self):
         self.check_one_finish("cuda")
