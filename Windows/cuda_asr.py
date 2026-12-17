@@ -39,13 +39,15 @@ class GreedyGraph:
     """Replay the fixed single-token decoder. Audio prefill stays variable length."""
     # 60 s × 13 audio tokens, bounded hints, template and up to 1128 generated
     # tokens. Do not impose the small INT8 export's context on CUDA.
-    capacity = 2304
+    LONG = 2304
+    SHORT = 512
 
-    def __init__(self, model):
+    def __init__(self, model, capacity=LONG):
         import torch
         from transformers import StaticCache
 
         self.model = model
+        self.capacity = capacity
         self.cache = StaticCache(config=model.config, max_cache_len=self.capacity)
         self.token = torch.zeros((1, 1), device=model.device, dtype=torch.long)
         self.eos = model.generation_config.eos_token_id
@@ -93,6 +95,15 @@ class Recognizer:
         self.model = model
         self.interrupt = interrupt
         self.graph = None
+        self.short_graph = None
+
+    def graph_for(self, length, limit):
+        # Size for the entire prompt (including hotwords) and worst-case
+        # completion. Never shorten a generation to fit the smaller cache.
+        for graph in (self.short_graph, self.graph):
+            if graph is not None and length + limit <= graph.capacity:
+                return graph
+        return None
 
     def generate(self, samples, *, hotwords=None, chunk_duration=60, max_tokens=256, verbose=False):
         import torch
@@ -105,8 +116,9 @@ class Recognizer:
                 ).to(device=self.model.device, dtype=self.model.dtype)
                 length = inputs["input_ids"].shape[1]
                 limit = min(max_tokens, max(64, int(len(chunk) / RATE * 18 + 48)))
-                if self.graph and length + limit <= self.graph.capacity:
-                    tokens = self.graph.decode(inputs, limit, self.interrupt)
+                graph = self.graph_for(length, limit)
+                if graph is not None:
+                    tokens = graph.decode(inputs, limit, self.interrupt)
                 else:
                     result = self.model.generate(
                         **inputs, do_sample=False, max_new_tokens=limit,
@@ -145,6 +157,15 @@ def load(cancel=None):
     with torch.inference_mode():
         recognizer.graph = GreedyGraph(model)
     recognizer.generate(np.zeros(RATE, dtype=np.float32), max_tokens=8)
+    # Keep the original CUDA path on low-memory devices. Each graph owns
+    # its static KV cache and token buffer, but shares the same model weights.
+    if torch.cuda.mem_get_info()[0] >= 1024**3:
+        try:
+            with torch.inference_mode():
+                recognizer.short_graph = GreedyGraph(model, GreedyGraph.SHORT)
+            recognizer.generate(np.zeros(RATE, dtype=np.float32), max_tokens=8)
+        except torch.cuda.OutOfMemoryError:
+            recognizer.short_graph = None
     return recognizer
 
 

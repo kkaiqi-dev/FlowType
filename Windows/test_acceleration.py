@@ -1,8 +1,10 @@
 """Offline accelerator selection and cancellation. No real device or dependencies."""
+import os
+import sys
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 import backend
 import cuda_asr
@@ -74,6 +76,45 @@ class Acceleration(unittest.TestCase):
                 check.assert_any_call(root / filename, digest,
                                       f"{cuda_asr.REPO}/resolve/{cuda_asr.REVISION}/{filename}", False)
             self.assertEqual(check.call_count, len(cuda_asr.FILES))
+
+    def test_graph_selection_includes_prompt_and_full_generation_budget(self):
+        recognizer = cuda_asr.Recognizer(None, None, None)
+        short = recognizer.short_graph = SimpleNamespace(capacity=512)
+        full = recognizer.graph = SimpleNamespace(capacity=2304)
+        self.assertIs(recognizer.graph_for(256, 256), short)
+        self.assertIs(recognizer.graph_for(257, 256), full)
+        self.assertIs(recognizer.graph_for(256, 257), full)
+        self.assertIs(recognizer.graph_for(1176, 1128), full)
+        self.assertIsNone(recognizer.graph_for(1177, 1128))
+        self.assertIs(recognizer.graph_for(30, 64), short)
+
+    def test_missing_short_graph_keeps_original_cuda_path(self):
+        recognizer = cuda_asr.Recognizer(None, None, None)
+        self.assertIsNone(recognizer.graph_for(30, 64))
+        full = recognizer.graph = SimpleNamespace(capacity=2304)
+        self.assertIs(recognizer.graph_for(30, 64), full)
+        self.assertIsNone(recognizer.graph_for(2300, 64))
+
+    def test_short_graph_only_uses_spare_memory_and_can_fail_independently(self):
+        torch = MagicMock()
+        torch.cuda.OutOfMemoryError = MemoryError
+        torch.cuda.is_available.return_value = True
+        full = SimpleNamespace(capacity=2304)
+        short = SimpleNamespace(capacity=512)
+        for spare, second, expected in (
+            (1024**3 - 1, short, full),
+            (1024**3, MemoryError(), full),
+            (1024**3, short, short),
+        ):
+            torch.cuda.mem_get_info.side_effect = [(6 * 1024**3, 0), (spare, 0)]
+            with (self.subTest(spare=spare, graph=second), patch.dict(os.environ),
+                  patch.dict(sys.modules, torch=torch, transformers=MagicMock()),
+                  patch("cuda_asr.verify"), patch.object(cuda_asr.Recognizer, "generate"),
+                  patch("cuda_asr.GreedyGraph", side_effect=[full, second]) as capture):
+                recognizer = cuda_asr.load()
+                self.assertEqual(capture.call_count, 1 if spare < 1024**3 else 2)
+                self.assertIs(recognizer.graph_for(40, 100), expected)
+                self.assertIs(recognizer.graph_for(500, 300), full)
 
     def test_graph_resets_each_phrase_and_stops_before_special_tokens(self):
         graph = cuda_asr.GreedyGraph.__new__(cuda_asr.GreedyGraph)

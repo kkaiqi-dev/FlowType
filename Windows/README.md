@@ -33,6 +33,8 @@ Quit FlowType from the tray and run `Windows\Install.cmd -Cuda` from the reposit
 
 The private speech process checks for at least 4.5 GiB of free GPU memory at startup and keeps the model resident. Check the tray menu for **NVIDIA CUDA**. If loading or inference fails, the process restarts on CPU and retries the affected segment. Restart FlowType to try the GPU again. The optional local text model still runs on CPU.
 
+With at least 1 GiB of GPU memory still free after warmup, FlowType tries to capture a second CUDA graph with a smaller decoder cache for short phrases. Both graphs share weights. Longer segments use the original path whenever the audio prompt, hotwords and full output budget do not fit the smaller cache.
+
 ## Use
 
 **Double-click the waveform icon in the notification area** to open or restore FlowType directly. If the icon is hidden, click the arrow by the clock first. A single click shows the menu after the system double-click interval. Right-click for the same menu immediately. Launching FlowType again from Start also brings the window forward. Closing it leaves dictation running.
